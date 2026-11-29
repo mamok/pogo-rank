@@ -52,7 +52,10 @@
   .empty { text-align: center; color: #666; padding: 20px 0; }
 
   details { font-size: 0.75rem; color: #888; }
-  pre { white-space: pre-wrap; word-break: break-all; background: #141414; padding: 8px; border-radius: 6px; color: #aaa; max-height: 200px; overflow-y: auto; margin-top: 6px; }
+  pre { white-space: pre-wrap; word-break: break-all; background: #141414; padding: 8px; border-radius: 6px; color: #aaa; max-height: 220px; overflow-y: auto; margin-top: 6px; }
+  .crop-debug { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .crop-card { background: #141414; border: 1px solid #333; border-radius: 4px; padding: 4px; font-size: 0.68rem; text-align: center; }
+  .crop-card img { height: 28px; width: auto; display: block; margin: 2px auto; background: #fff; }
 </style>
 </head>
 <body>
@@ -98,7 +101,8 @@
 
 <div class="box">
   <details>
-    <summary>OCR生データを確認（デバッグ用）</summary>
+    <summary>OCR生データ・切り出し画像を確認（デバッグ用）</summary>
+    <div id="cropDebug" class="crop-debug"></div>
     <pre id="rawLog">未実行</pre>
   </details>
 </div>
@@ -300,11 +304,13 @@ function getValidCpMap(dex, hex) {
   return map;
 }
 
-// IV候補とCP候補の理論整合性をクロスチェックして最適ペアを選定
+// IV候補とCP候補の理論整合性をクロスチェック（1段階目IVを基準にして暴走上書きを防止）
 function resolveBestIvAndCp(dex, firstHex, dedicatedHex, cpCandidates) {
   const ivCands = [];
-  if (dedicatedHex && /^[0-9A-F]{3}$/.test(dedicatedHex)) ivCands.push(dedicatedHex);
-  if (firstHex && /^[0-9A-F]{3}$/.test(firstHex) && !ivCands.includes(firstHex)) ivCands.push(firstHex);
+  if (firstHex && /^[0-9A-F]{3}$/.test(firstHex)) ivCands.push(firstHex);
+  if (dedicatedHex && /^[0-9A-F]{3}$/.test(dedicatedHex) && !ivCands.includes(dedicatedHex)) {
+    ivCands.push(dedicatedHex);
+  }
 
   const validCps = [];
   cpCandidates.forEach(v => {
@@ -317,7 +323,7 @@ function resolveBestIvAndCp(dex, firstHex, dedicatedHex, cpCandidates) {
 
   const cpMaps = ivCands.map(hex => ({ hex, map: getValidCpMap(dex, hex) }));
 
-  // 1. 整数PLで完全一致する (IV, CP) ペアを最優先
+  // 1. 整数PLで完全一致する (IV, CP) ペア（1段階目IV優先）
   for (const cp of validCps) {
     for (const item of cpMaps) {
       if (item.map.get(cp) === true) {
@@ -335,30 +341,25 @@ function resolveBestIvAndCp(dex, firstHex, dedicatedHex, cpCandidates) {
     }
   }
 
-  // 3. CP1桁誤認を許容して理論CPに一致するペア（1段階目IVを優先して暴走防止）
-  const orderedMaps = [...cpMaps].sort((a, b) => (a.hex === firstHex ? -1 : 1));
-  for (const item of orderedMaps) {
-    for (const cand of validCps) {
-      const s = String(cand);
-      const near = [];
-      for (const [vCp, isInt] of item.map.entries()) {
-        const vs = String(vCp);
-        if (Math.abs(vs.length - s.length) <= 1 && simpleEditDist(s, vs) === 1) {
-          near.push({ cp: vCp, isInt });
-        }
+  // 3. 3桁以上のCPのみ1桁誤認補正を許可（2桁CPの誤爆防止）
+  const firstMap = cpMaps[0];
+  for (const cand of validCps) {
+    const s = String(cand);
+    if (s.length < 3) continue;
+    const near = [];
+    for (const [vCp, isInt] of firstMap.map.entries()) {
+      const vs = String(vCp);
+      if (vs.length === s.length && simpleEditDist(s, vs) === 1) {
+        near.push({ cp: vCp, isInt });
       }
-      if (near.length === 1) return { hex: item.hex, cp: near[0].cp, reason: 'CP1桁補正' };
-      const intOnly = near.filter(n => n.isInt);
-      if (intOnly.length === 1) return { hex: item.hex, cp: intOnly[0].cp, reason: 'CP1桁補正(整数)' };
     }
+    if (near.length === 1) return { hex: firstMap.hex, cp: near[0].cp, reason: 'CP1桁補正' };
+    const intOnly = near.filter(n => n.isInt);
+    if (intOnly.length === 1) return { hex: firstMap.hex, cp: intOnly[0].cp, reason: 'CP1桁補正(整数)' };
   }
 
-  // 4. CP照合不能時は、専用OCRが1段階目と2文字以上離れていたら1段階目を維持
-  let chosenHex = firstHex;
-  if (dedicatedHex && simpleEditDist(firstHex, dedicatedHex) <= 1) {
-    chosenHex = dedicatedHex;
-  }
-  return { hex: chosenHex, cp: validCps[0] || null, reason: '照合なし' };
+  // 4. CP照合不能時は1段階目IVをそのまま信頼（専用OCRによる誤上書きを防止）
+  return { hex: firstHex, cp: validCps[0] || null, reason: '1次IV維持' };
 }
 
 function estimateCurrentPl(dex, ivA, ivD, ivH, currentCp) {
@@ -458,7 +459,6 @@ function splitColumns(img) {
   return canvases;
 }
 
-// 末尾3文字単語のbboxを優先取得、結合時は全角1.0/半角0.62の幅比率で算出
 function getIvBboxFromLine(lineObj, compact, ivStart, ivLen, info) {
   if (Array.isArray(lineObj.words)) {
     for (let i = lineObj.words.length - 1; i >= 0; i--) {
@@ -494,7 +494,6 @@ function getIvBboxFromLine(lineObj, compact, ivStart, ivLen, info) {
   };
 }
 
-// 16進数3桁を3倍拡大＋白パディングのみで切り出し（過度な二値化・潰れを防止）
 function cropIvCanvas(img, ivBbox) {
   const sw = ivBbox.x1 - ivBbox.x0;
   const sh = ivBbox.y1 - ivBbox.y0;
@@ -517,38 +516,99 @@ function cropIvCanvas(img, ivBbox) {
   return canvas;
 }
 
-function cropCpCanvas(img, entry, grayThreshold = 152) {
+// 実測比率（y0 - 0.76*colW 〜 y0 - 0.50*colW）でCP行を切り出し、
+// 無彩色フィルタ＋左側の背の低い「CP」文字自動カットで純粋な数字画像を作成
+function cropCpCanvas(img, entry, grayThreshold = 140) {
   const colW = img.width / 3;
-  const sx = Math.max(0, Math.floor(entry.col * colW + colW * 0.08));
-  const sw = Math.min(img.width - sx, Math.floor(colW * 0.84));
-  const sy = Math.max(0, Math.floor(entry.bbox.y0 - colW * 0.98));
-  const ey = Math.max(sy + 12, Math.floor(entry.bbox.y0 - colW * 0.54));
+  const sx = Math.max(0, Math.floor(entry.col * colW + colW * 0.06));
+  const sw = Math.min(img.width - sx, Math.floor(colW * 0.88));
+  const sy = Math.max(0, Math.floor(entry.bbox.y0 - colW * 0.76));
+  const ey = Math.max(sy + 10, Math.floor(entry.bbox.y0 - colW * 0.50));
   const sh = Math.min(img.height - sy, ey - sy);
 
   const scale = 3.0;
-  const pad = 20;
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.floor(sw * scale) + pad * 2;
-  canvas.height = Math.floor(sh * scale) + pad * 2;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(img, sx, sy, sw, sh, pad, pad, Math.floor(sw * scale), Math.floor(sh * scale));
+  const rawW = Math.floor(sw * scale);
+  const rawH = Math.floor(sh * scale);
 
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const tmp = document.createElement('canvas');
+  tmp.width = rawW;
+  tmp.height = rawH;
+  const tctx = tmp.getContext('2d');
+  tctx.drawImage(img, sx, sy, sw, sh, 0, 0, rawW, rawH);
+
+  const imgData = tctx.getImageData(0, 0, rawW, rawH);
   const d = imgData.data;
+
+  // 各X列の黒ピクセルの最小Y・最大Yを集計
+  const colMinY = new Int32Array(rawW).fill(rawH);
+  const colMaxY = new Int32Array(rawW).fill(-1);
   let blackCount = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    const r = d[i], g = d[i + 1], b = d[i + 2];
-    const sat = Math.max(r, g, b) - Math.min(r, g, b);
-    const gray = 0.299 * r + 0.587 * g + 0.114 * b;
-    const isDigitPixel = (sat < 30 && gray < grayThreshold);
-    const val = isDigitPixel ? 0 : 255;
-    if (isDigitPixel) blackCount++;
-    d[i] = d[i + 1] = d[i + 2] = val;
+
+  for (let y = 0; y < rawH; y++) {
+    for (let x = 0; x < rawW; x++) {
+      const idx = (y * rawW + x) * 4;
+      const r = d[idx], g = d[idx + 1], b = d[idx + 2];
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+      const isDarkGray = (sat < 28 && gray < grayThreshold);
+      const val = isDarkGray ? 0 : 255;
+      d[idx] = d[idx + 1] = d[idx + 2] = val;
+      if (isDarkGray) {
+        blackCount++;
+        if (y < colMinY[x]) colMinY[x] = y;
+        if (y > colMaxY[x]) colMaxY[x] = y;
+      }
+    }
   }
-  ctx.putImageData(imgData, 0, 0);
-  return { canvas, blackCount };
+  tctx.putImageData(imgData, 0, 0);
+
+  if (blackCount < 25) {
+    return { canvas: tmp, blackCount };
+  }
+
+  // 黒ピクセルの横方向セグメント（文字の塊）に分解
+  const segments = [];
+  let inSeg = false, segStart = 0, segMinY = rawH, segMaxY = -1;
+  for (let x = 0; x < rawW; x++) {
+    if (colMaxY[x] >= 0) {
+      if (!inSeg) {
+        inSeg = true;
+        segStart = x;
+        segMinY = colMinY[x];
+        segMaxY = colMaxY[x];
+      } else {
+        if (colMinY[x] < segMinY) segMinY = colMinY[x];
+        if (colMaxY[x] > segMaxY) segMaxY = colMaxY[x];
+      }
+    } else if (inSeg) {
+      segments.push({ x0: segStart, x1: x - 1, y0: segMinY, y1: segMaxY, h: segMaxY - segMinY + 1 });
+      inSeg = false;
+    }
+  }
+  if (inSeg) {
+    segments.push({ x0: segStart, x1: rawW - 1, y0: segMinY, y1: segMaxY, h: segMaxY - segMinY + 1 });
+  }
+
+  // 最大高さ（数字本体の高さ）を基準に、背の低い「CP」文字やゴミを除外
+  const maxH = Math.max(...segments.map(s => s.h));
+  const digitSegs = segments.filter(s => s.h >= maxH * 0.65);
+  const useSegs = digitSegs.length > 0 ? digitSegs : segments;
+
+  const minX = Math.max(0, Math.min(...useSegs.map(s => s.x0)) - 4);
+  const maxX = Math.min(rawW - 1, Math.max(...useSegs.map(s => s.x1)) + 4);
+  const minY = Math.max(0, Math.min(...useSegs.map(s => s.y0)) - 4);
+  const maxY = Math.min(rawH - 1, Math.max(...useSegs.map(s => s.y1)) + 4);
+
+  const pad = 24;
+  const out = document.createElement('canvas');
+  out.width = (maxX - minX + 1) + pad * 2;
+  out.height = (maxY - minY + 1) + pad * 2;
+  const octx = out.getContext('2d');
+  octx.fillStyle = '#ffffff';
+  octx.fillRect(0, 0, out.width, out.height);
+  octx.drawImage(tmp, minX, minY, maxX - minX + 1, maxY - minY + 1, pad, pad, maxX - minX + 1, maxY - minY + 1);
+
+  return { canvas: out, blackCount };
 }
 
 function extractLinesFromData(data) {
@@ -888,6 +948,7 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   const previewContainer = document.getElementById('previewContainer');
   const previewList = document.getElementById('previewList');
   const rawLog = document.getElementById('rawLog');
+  const cropDebug = document.getElementById('cropDebug');
 
   if (typeof Tesseract === 'undefined') {
     status.textContent = 'エラー: OCRライブラリ(Tesseract.js)が読み込まれていません。ページを再読み込みしてください。';
@@ -896,6 +957,7 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
 
   tbody.innerHTML = '';
   previewList.innerHTML = '';
+  cropDebug.innerHTML = '';
   previewList.classList.remove('expanded');
   previewContainer.style.display = 'block';
   detectedEntries = [];
@@ -937,18 +999,28 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
 
       const lines = extractLinesFromData(data);
       let lastCp = null;
+      let lastCpY = -9999;
 
       for (const lineObj of lines) {
         const rawLine = lineObj.text || '';
+        const lineY = lineObj.bbox ? info.offsetY + lineObj.bbox.y0 / info.scale : 0;
+
         const cpFound = extractCpFromLine(rawLine);
         if (cpFound !== null) {
           lastCp = cpFound;
+          lastCpY = lineY;
           continue;
         }
 
         const compact = rawLine.replace(/[\s ]+/g, '');
         const match = compact.match(/([ァ-ヶーヴ]{2,10})([0-9A-Fa-fSsGgOoQIlZz]{3})/);
-        if (!match) continue;
+        if (!match) {
+          // 16進数を持たないポケモン名（交換・ニャスパー等）を通過したらlastCpをリセット
+          if (/[ァ-ヶーヴ一-龥]{2,}/.test(compact)) {
+            lastCp = null;
+          }
+          continue;
+        }
 
         const rawName = match[1];
         const hex = normalizeHex(match[2]);
@@ -958,6 +1030,9 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
         const b = lineObj.bbox || { x0: 0, y0: 0, x1: 0, y1: 0 };
         const ivStart = match.index + match[1].length;
         const ivBbox = getIvBboxFromLine(lineObj, compact, ivStart, 3, info);
+
+        // lastCpが直上（colW*1.1以内）にある場合のみ1次CP候補として採用
+        const nearFirstCp = (lastCp !== null && (lineY - lastCpY) < info.colW * 1.1) ? lastCp : null;
 
         detectedEntries.push({
           imgIdx: f,
@@ -976,18 +1051,18 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
           ivA: parseInt(hex[0], 16),
           ivD: parseInt(hex[1], 16),
           ivH: parseInt(hex[2], 16),
-          firstCp: lastCp,
-          cp: lastCp
+          firstCp: nearFirstCp,
+          cp: nearFirstCp
         });
         lastCp = null;
       }
     }
   }
 
-  // 2段階目：IV3桁を専用OCRで読み取り（ここでは上書きせず候補として保持）
+  // 2段階目：IV3桁を専用OCR（PSM 7）で読み取り
   await engWorker.setParameters({
     tessedit_char_whitelist: '0123456789ABCDEF',
-    tessedit_pageseg_mode: '8'
+    tessedit_pageseg_mode: '7'
   });
   for (let i = 0; i < detectedEntries.length; i++) {
     const entry = detectedEntries[i];
@@ -995,6 +1070,7 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
     status.textContent = `IV精密解析中 (${i + 1}/${detectedEntries.length}件)...`;
     const img = loadedImages[entry.imgIdx];
     const ivCanvas = cropIvCanvas(img, entry.ivBbox);
+    entry._ivDataUrl = ivCanvas.toDataURL('image/png');
     const { data: { text: ivText } } = await engWorker.recognize(ivCanvas);
     const cleaned = (ivText || '').replace(/[^0-9A-F]/g, '');
     if (cleaned.length === 3) {
@@ -1002,9 +1078,9 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
     }
   }
 
-  // 3段階目：CP専用OCR＋IV×CP理論値クロスチェックで最終確定
+  // 3段階目：CP専用OCR（数字のみホワイトリスト）＋IV×CP理論値クロスチェック
   await engWorker.setParameters({
-    tessedit_char_whitelist: '0123456789CP',
+    tessedit_char_whitelist: '0123456789',
     tessedit_pageseg_mode: '7'
   });
   const resolveLogs = [];
@@ -1013,10 +1089,11 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
     status.textContent = `CP・整合性解析中 (${i + 1}/${detectedEntries.length}件)...`;
     const img = loadedImages[entry.imgIdx];
 
-    let crop = cropCpCanvas(img, entry, 152);
-    if (crop.blackCount < 40) {
-      crop = cropCpCanvas(img, entry, 185);
+    let crop = cropCpCanvas(img, entry, 140);
+    if (crop.blackCount < 35) {
+      crop = cropCpCanvas(img, entry, 175);
     }
+    const cpDataUrl = crop.canvas.toDataURL('image/png');
 
     const { data: { text: cpText } } = await engWorker.recognize(crop.canvas);
     const digitsOnly = (cpText || '').replace(/[^0-9]/g, '');
@@ -1034,6 +1111,16 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
     resolveLogs.push(
       `${entry.name}: IV[1次:${entry.firstHex}, 専用:${entry.dedicatedHex || '-'}] CP[専用:${dedicatedCp || '-'}, 1次:${entry.firstCp || '-'}] -> 確定:${entry.hex}/CP${entry.cp || '-'} (${res.reason})`
     );
+
+    const card = document.createElement('div');
+    card.className = 'crop-card';
+    card.innerHTML = `
+      <div>${entry.name}</div>
+      <img src="${cpDataUrl}" alt="CP">
+      ${entry._ivDataUrl ? `<img src="${entry._ivDataUrl}" alt="IV">` : ''}
+      <div>${entry.hex} / CP${entry.cp || '?'}</div>
+    `;
+    cropDebug.appendChild(card);
   }
 
   await Promise.all([nameWorker.terminate(), engWorker.terminate()]);
