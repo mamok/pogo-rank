@@ -284,7 +284,6 @@ function calcCp(species, ivA, ivD, ivH, plIdx) {
   return Math.max(10, Math.floor((atk * Math.sqrt(def) * Math.sqrt(hpRaw)) / 10));
 }
 
-// 種族値・IVからあり得る全CPと照合し、1桁誤認を自動補正
 function resolveValidCp(dex, ivA, ivD, ivH, candidates) {
   const validCandidates = candidates.filter(v => v && v >= 10 && v <= 6000);
   if (!validCandidates.length) return null;
@@ -292,7 +291,7 @@ function resolveValidCp(dex, ivA, ivD, ivH, candidates) {
   const forms = (dexToSpecies[dex] || []).filter(p => !p.speciesId.includes('_mega') && !p.speciesId.includes('_shadow'));
   if (!forms.length) return validCandidates[0];
 
-  const validCpMap = new Map(); // cp -> isIntPl
+  const validCpMap = new Map();
   forms.forEach(sp => {
     for (let i = 0; i < CPM.length; i++) {
       const cp = calcCp(sp, ivA, ivD, ivH, i);
@@ -301,12 +300,10 @@ function resolveValidCp(dex, ivA, ivD, ivH, candidates) {
     }
   });
 
-  // 1. 完全一致を最優先
   for (const cand of validCandidates) {
     if (validCpMap.has(cand)) return cand;
   }
 
-  // 2. 1文字違い（例: 9207->907, 83->33）で理論CPに一致する候補を検索
   for (const cand of validCandidates) {
     const s = String(cand);
     const nearMatches = [];
@@ -421,7 +418,85 @@ function splitColumns(img) {
   return canvases;
 }
 
-// 名前位置の真上からCP領域を切り出し、カラーノイズ(ダイマックス等)と薄いCP文字を除去
+// 行内のシンボル座標から16進数3桁の正確なbboxを取得
+function getIvBboxFromLine(lineObj, ivStart, ivLen, info) {
+  const charBoxes = [];
+  if (Array.isArray(lineObj.words)) {
+    lineObj.words.forEach(w => {
+      if (Array.isArray(w.symbols)) {
+        w.symbols.forEach(s => {
+          const t = (s.text || '').replace(/[\s ]+/g, '');
+          if (t && s.bbox) {
+            for (let k = 0; k < t.length; k++) charBoxes.push(s.bbox);
+          }
+        });
+      }
+    });
+  }
+
+  if (charBoxes.length >= ivStart + ivLen) {
+    const target = charBoxes.slice(ivStart, ivStart + ivLen);
+    const x0 = Math.min(...target.map(b => b.x0));
+    const y0 = Math.min(...target.map(b => b.y0));
+    const x1 = Math.max(...target.map(b => b.x1));
+    const y1 = Math.max(...target.map(b => b.y1));
+    if (x1 > x0 && y1 > y0) {
+      return {
+        x0: info.offsetX + x0 / info.scale,
+        y0: info.offsetY + y0 / info.scale,
+        x1: info.offsetX + x1 / info.scale,
+        y1: info.offsetY + y1 / info.scale
+      };
+    }
+  }
+
+  // フォールバック：行幅の比率から3桁位置を推定
+  const b = lineObj.bbox;
+  if (!b || b.x1 <= b.x0) return null;
+  const totalChars = Math.max(ivStart + ivLen, 1);
+  const w = b.x1 - b.x0;
+  return {
+    x0: info.offsetX + (b.x0 + w * (ivStart / totalChars)) / info.scale,
+    y0: info.offsetY + b.y0 / info.scale,
+    x1: info.offsetX + (b.x0 + w * ((ivStart + ivLen) / totalChars)) / info.scale,
+    y1: info.offsetY + b.y1 / info.scale
+  };
+}
+
+// 16進数3桁領域を3.5倍拡大＋ソフトコントラスト強調で切り出し
+function cropIvCanvas(img, ivBbox) {
+  const sw = ivBbox.x1 - ivBbox.x0;
+  const sh = ivBbox.y1 - ivBbox.y0;
+  const mx = Math.max(3, Math.round(sw * 0.14));
+  const my = Math.max(3, Math.round(sh * 0.25));
+  const sx = Math.max(0, Math.floor(ivBbox.x0 - mx));
+  const sy = Math.max(0, Math.floor(ivBbox.y0 - my));
+  const cw = Math.min(img.width - sx, Math.ceil(sw + mx * 2));
+  const ch = Math.min(img.height - sy, Math.ceil(sh + my * 2));
+
+  const scale = 3.5;
+  const pad = 24;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(cw * scale) + pad * 2;
+  canvas.height = Math.floor(ch * scale) + pad * 2;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, sx, sy, cw, ch, pad, pad, Math.floor(cw * scale), Math.floor(ch * scale));
+
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    let v = Math.round(((gray - 110) / 95) * 255);
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    d[i] = d[i + 1] = d[i + 2] = v;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return canvas;
+}
+
 function cropCpCanvas(img, entry, grayThreshold = 152) {
   const colW = img.width / 3;
   const sx = Math.max(0, Math.floor(entry.col * colW + colW * 0.08));
@@ -447,7 +522,6 @@ function cropCpCanvas(img, entry, grayThreshold = 152) {
     const r = d[i], g = d[i + 1], b = d[i + 2];
     const sat = Math.max(r, g, b) - Math.min(r, g, b);
     const gray = 0.299 * r + 0.587 * g + 0.114 * b;
-    // 無彩色かつ濃いグレー（数字本体）だけ黒化
     const isDigitPixel = (sat < 30 && gray < grayThreshold);
     const val = isDigitPixel ? 0 : 255;
     if (isDigitPixel) blackCount++;
@@ -472,7 +546,7 @@ function extractLinesFromData(data) {
 
 function normalizeHex(rawHex) {
   return rawHex
-    .replace(/[ebG]/g, '6')
+    .replace(/[eG]/g, '6')
     .replace(/[Ss]/g, '5')
     .replace(/[OoQ]/g, '0')
     .replace(/[Il]/g, '1')
@@ -827,16 +901,12 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   }
 
   status.textContent = 'OCRエンジン起動中...';
-  const [nameWorker, cpWorker] = await Promise.all([
+  const [nameWorker, engWorker] = await Promise.all([
     Tesseract.createWorker('jpn+eng'),
     Tesseract.createWorker('eng')
   ]);
-  await cpWorker.setParameters({
-    tessedit_char_whitelist: '0123456789CP',
-    tessedit_pageseg_mode: '7'
-  });
 
-  // 1段階目：名前・IV・座標を検出
+  // 1段階目：名前・粗IV・座標を検出
   for (let f = 0; f < loadedImages.length; f++) {
     const colInfos = splitColumns(loadedImages[f]);
     for (let c = 0; c < 3; c++) {
@@ -866,6 +936,9 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
 
         const matchedName = findClosestName(rawName) || rawName;
         const b = lineObj.bbox || { x0: 0, y0: 0, x1: 0, y1: 0 };
+        const ivStart = match.index + match[1].length;
+        const ivBbox = getIvBboxFromLine(lineObj, ivStart, 3, info);
+
         detectedEntries.push({
           imgIdx: f,
           col: c,
@@ -875,6 +948,7 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
             x1: info.offsetX + b.x1 / info.scale,
             y1: info.offsetY + b.y1 / info.scale
           },
+          ivBbox,
           name: matchedName,
           hex,
           ivA: parseInt(hex[0], 16),
@@ -887,7 +961,35 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
     }
   }
 
-  // 2段階目：各個体のCP領域をピンポイント切り出し＆数字特化OCR＋理論CP照合
+  // 2段階目：IV3桁を英数字専用OCR（0-9A-Fホワイトリスト）で精密解析
+  await engWorker.setParameters({
+    tessedit_char_whitelist: '0123456789ABCDEF',
+    tessedit_pageseg_mode: '8'
+  });
+  const ivLogs = [];
+  for (let i = 0; i < detectedEntries.length; i++) {
+    const entry = detectedEntries[i];
+    if (!entry.ivBbox) continue;
+    status.textContent = `IV精密解析中 (${i + 1}/${detectedEntries.length}件)...`;
+    const img = loadedImages[entry.imgIdx];
+    const ivCanvas = cropIvCanvas(img, entry.ivBbox);
+    const { data: { text: ivText } } = await engWorker.recognize(ivCanvas);
+    const cleaned = (ivText || '').replace(/[^0-9A-F]/g, '');
+    const oldHex = entry.hex;
+    if (cleaned.length === 3) {
+      entry.hex = cleaned;
+      entry.ivA = parseInt(cleaned[0], 16);
+      entry.ivD = parseInt(cleaned[1], 16);
+      entry.ivH = parseInt(cleaned[2], 16);
+    }
+    ivLogs.push(`${entry.name}: 専用OCR="${(ivText || '').trim()}" -> 採用IV=${entry.hex} (旧=${oldHex})`);
+  }
+
+  // 3段階目：CP領域を数字特化OCR＋理論CP照合で精密解析
+  await engWorker.setParameters({
+    tessedit_char_whitelist: '0123456789CP',
+    tessedit_pageseg_mode: '7'
+  });
   const cpLogs = [];
   for (let i = 0; i < detectedEntries.length; i++) {
     const entry = detectedEntries[i];
@@ -899,7 +1001,7 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
       crop = cropCpCanvas(img, entry, 185);
     }
 
-    const { data: { text: cpText } } = await cpWorker.recognize(crop.canvas);
+    const { data: { text: cpText } } = await engWorker.recognize(crop.canvas);
     const digitsOnly = (cpText || '').replace(/[^0-9]/g, '');
     const dedicatedCp = digitsOnly.length >= 2 && digitsOnly.length <= 4 ? parseInt(digitsOnly, 10) : null;
 
@@ -912,11 +1014,12 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
     entry.cp = resolved;
   }
 
-  await Promise.all([nameWorker.terminate(), cpWorker.terminate()]);
+  await Promise.all([nameWorker.terminate(), engWorker.terminate()]);
+  debugLines.push(`--- IV精密解析ログ ---\n${ivLogs.join('\n')}`);
   debugLines.push(`--- CP精密解析ログ ---\n${cpLogs.join('\n')}`);
   rawLog.textContent = debugLines.join('\n\n');
   renderAll();
-  status.textContent = `解析完了（${detectedEntries.length}件検出・CP精密解析済）`;
+  status.textContent = `解析完了（${detectedEntries.length}件検出・IV/CP精密解析済）`;
 });
 
 function loadImageFromUrl(url) {
