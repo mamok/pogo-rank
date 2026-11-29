@@ -429,6 +429,7 @@ function drawRoundRect(ctx, x, y, w, h, r) {
 
 function renderAnnotatedImages() {
   const limit = getRankLimit();
+  const fontFamily = '-apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif';
 
   loadedImages.forEach((img, imgIdx) => {
     const canvas = document.createElement('canvas');
@@ -438,18 +439,19 @@ function renderAnnotatedImages() {
     ctx.drawImage(img, 0, 0);
 
     const colW = img.width / 3;
-    const baseFont = Math.max(14, Math.round(colW * 0.11));
+    const baseMainFont = Math.max(18, Math.round(colW * 0.145));
     const entries = detectedEntries.filter(e => e.imgIdx === imgIdx && e.bbox);
 
     entries.forEach(entry => {
       const dex = jaToDex[entry.name];
-      let labelLines = [];
+      let labelItems = [];
       let bgColor = 'rgba(20, 20, 20, 0.85)';
       let borderColor = '#666';
-      let textColor = '#ffffff';
+      let mainColor = '#ffffff';
+      let subColor = 'rgba(255, 255, 255, 0.85)';
 
       if (!dex) {
-        labelLines = ['未一致'];
+        labelItems = [{ text: '未一致', type: 'main' }];
         bgColor = 'rgba(130, 35, 35, 0.88)';
         borderColor = '#f28b82';
       } else {
@@ -468,17 +470,17 @@ function renderAnnotatedImages() {
 
           const parts = [];
           if (!slOver && sl.rank <= limit) {
-            parts.push(`SL:${sl.rank}`);
+            parts.push(`S:${sl.rank}`);
             if (sl.rank < bestRank) bestRank = sl.rank;
           } else if (slOver && sl.rank <= limit) {
-            if (!overGoodTags.includes('SL超過')) overGoodTags.push('SL超過');
+            if (!overGoodTags.includes('S超過')) overGoodTags.push('S超過');
           }
 
           if (!hlOver && hl.rank <= limit) {
-            parts.push(`HL:${hl.rank}`);
+            parts.push(`H:${hl.rank}`);
             if (hl.rank < bestRank) bestRank = hl.rank;
           } else if (hlOver && hl.rank <= limit) {
-            if (!overGoodTags.includes('HL超過')) overGoodTags.push('HL超過');
+            if (!overGoodTags.includes('H超過')) overGoodTags.push('H超過');
           }
 
           if (parts.length > 0) {
@@ -488,62 +490,86 @@ function renderAnnotatedImages() {
         });
 
         if (usefulTexts.length > 0) {
-          labelLines = usefulTexts.slice(0, 2);
-          if (plInfo && plInfo.exact) labelLines.push(`PL${plInfo.pl}`);
+          usefulTexts.slice(0, 2).forEach(t => labelItems.push({ text: t, type: 'main' }));
+          if (plInfo && plInfo.exact) {
+            labelItems.push({ text: `PL${plInfo.pl}`, type: 'sub' });
+          }
 
           if (bestRank <= 25) {
             bgColor = 'rgba(16, 48, 24, 0.92)';
             borderColor = '#81c995';
-            textColor = '#81c995';
+            mainColor = '#81c995';
           } else {
             bgColor = 'rgba(54, 44, 12, 0.92)';
             borderColor = '#fdd663';
-            textColor = '#fdd663';
+            mainColor = '#fdd663';
           }
         } else if (overGoodTags.length > 0) {
-          labelLines = ['交換', overGoodTags.join(' ')];
+          labelItems = [
+            { text: '交換', type: 'main' },
+            { text: overGoodTags.join(' '), type: 'sub' }
+          ];
           bgColor = 'rgba(145, 32, 32, 0.92)';
           borderColor = '#f28b82';
-          textColor = '#ffdedc';
+          mainColor = '#ffdedc';
+          subColor = '#ffdedc';
         } else {
           return;
         }
       }
 
-      let fontSize = baseFont;
-      ctx.font = `bold ${fontSize}px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif`;
+      // セル幅に収まるようにメイン・サブのフォントサイズを調整
+      let mainFont = baseMainFont;
+      let subFont = Math.max(10, Math.round(mainFont * 0.6));
       const maxBoxW = colW * 0.94;
-      const padX = Math.round(fontSize * 0.45);
-      const padY = Math.round(fontSize * 0.3);
+      let padX = Math.round(mainFont * 0.38);
 
-      let maxTextW = Math.max(...labelLines.map(t => ctx.measureText(t).width));
-      while (maxTextW + padX * 2 > maxBoxW && fontSize > 10) {
-        fontSize -= 1;
-        ctx.font = `bold ${fontSize}px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif`;
-        maxTextW = Math.max(...labelLines.map(t => ctx.measureText(t).width));
+      const measureMaxW = (mF, sF) => {
+        return Math.max(...labelItems.map(item => {
+          const f = item.type === 'main' ? mF : sF;
+          ctx.font = `${item.type === 'main' ? 'bold' : 'normal'} ${f}px ${fontFamily}`;
+          return ctx.measureText(item.text).width;
+        }));
+      };
+
+      let maxTextW = measureMaxW(mainFont, subFont);
+      while (maxTextW + padX * 2 > maxBoxW && mainFont > 12) {
+        mainFont -= 1;
+        subFont = Math.max(10, Math.round(mainFont * 0.6));
+        padX = Math.round(mainFont * 0.38);
+        maxTextW = measureMaxW(mainFont, subFont);
       }
 
-      const lineH = Math.round(fontSize * 1.25);
+      const padY = Math.round(mainFont * 0.25);
+      const lineHeights = labelItems.map(item =>
+        item.type === 'main' ? Math.round(mainFont * 1.15) : Math.round(subFont * 1.25)
+      );
+      const totalTextH = lineHeights.reduce((a, b) => a + b, 0);
       const boxW = maxTextW + padX * 2;
-      const boxH = lineH * labelLines.length + padY * 2;
+      const boxH = totalTextH + padY * 2;
 
       const centerX = entry.col * colW + colW / 2;
       const boxX = Math.max(2, Math.min(img.width - boxW - 2, centerX - boxW / 2));
-      const boxY = Math.max(4, entry.bbox.y0 - boxH - Math.round(fontSize * 0.35));
+      const boxY = Math.max(4, entry.bbox.y0 - boxH - Math.round(mainFont * 0.25));
 
       ctx.save();
-      drawRoundRect(ctx, boxX, boxY, boxW, boxH, Math.round(fontSize * 0.35));
+      drawRoundRect(ctx, boxX, boxY, boxW, boxH, Math.round(mainFont * 0.3));
       ctx.fillStyle = bgColor;
       ctx.fill();
-      ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.1));
+      ctx.lineWidth = Math.max(2, Math.round(mainFont * 0.09));
       ctx.strokeStyle = borderColor;
       ctx.stroke();
 
-      ctx.fillStyle = textColor;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      labelLines.forEach((line, i) => {
-        ctx.fillText(line, boxX + boxW / 2, boxY + padY + lineH * i + lineH / 2);
+      let curY = boxY + padY;
+      labelItems.forEach((item, i) => {
+        const isMain = item.type === 'main';
+        const f = isMain ? mainFont : subFont;
+        ctx.font = `${isMain ? 'bold' : 'normal'} ${f}px ${fontFamily}`;
+        ctx.fillStyle = isMain ? mainColor : subColor;
+        ctx.fillText(item.text, boxX + boxW / 2, curY + lineHeights[i] / 2);
+        curY += lineHeights[i];
       });
       ctx.restore();
     });
