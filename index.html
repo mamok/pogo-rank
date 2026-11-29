@@ -120,10 +120,11 @@ let gmData = [];
 let jaToDex = {};
 let dexToJa = {};
 let dexToSpecies = {};
+let speciesById = {};
 let detectedEntries = [];
 let loadedImages = [];
 const rankCache = {};
-const CACHE_KEY = 'pogo_rank_master_v2';
+const CACHE_KEY = 'pogo_rank_master_v3';
 const CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
 
 const SIMILAR_GROUPS = [
@@ -222,7 +223,7 @@ async function initData() {
       jaToDex = cached.jaToDex;
       dexToJa = cached.dexToJa || {};
     } else {
-      status.textContent = '最新種族値・日本語辞書をダウンロード中...';
+      status.textContent = '最新種族値・進化ツリー・日本語辞書をダウンロード中...';
       const [gmRes, csvRes] = await Promise.all([
         fetchWithFallback([
           'https://cdn.jsdelivr.net/gh/pvpoke/pvpoke@master/src/data/gamemaster.json',
@@ -242,7 +243,10 @@ async function initData() {
         speciesName: p.speciesName,
         dex: p.dex,
         baseStats: p.baseStats,
-        evolutions: p.evolutions || []
+        parent: (p.family && p.family.parent) ? p.family.parent : null,
+        evolutions: (p.family && Array.isArray(p.family.evolutions))
+          ? p.family.evolutions
+          : (Array.isArray(p.evolutions) ? p.evolutions : [])
       }));
 
       const lines = csvText.split(/\r?\n/);
@@ -263,9 +267,22 @@ async function initData() {
       } catch (storageErr) {}
     }
 
+    speciesById = {};
+    dexToSpecies = {};
     gmData.forEach(p => {
+      speciesById[p.speciesId] = p;
       if (!dexToSpecies[p.dex]) dexToSpecies[p.dex] = [];
       dexToSpecies[p.dex].push(p);
+    });
+
+    // parentフィールドからの逆引きでevolutions配列を補完
+    gmData.forEach(p => {
+      if (p.parent && speciesById[p.parent]) {
+        const parentSp = speciesById[p.parent];
+        if (!parentSp.evolutions.includes(p.speciesId)) {
+          parentSp.evolutions.push(p.speciesId);
+        }
+      }
     });
 
     status.textContent = `準備完了（登録種数: ${Object.keys(jaToDex).length}種）：スクショを選択してください`;
@@ -412,23 +429,39 @@ function getRank(species, ivA, ivD, ivH, maxCp) {
   return rankCache[key][`${ivA}-${ivD}-${ivH}`];
 }
 
-function getFinalEvolutions(dex) {
-  const baseList = dexToSpecies[dex] || [];
+function isNormalForm(sp) {
+  return sp && !sp.speciesId.includes('_mega') && !sp.speciesId.includes('_shadow') &&
+         !sp.speciesId.includes('_xs') && !sp.speciesId.includes('_xl');
+}
+
+// 自身＋中間進化＋最終進化をすべて取得し、実戦的な候補（最終進化すべて＋CP上限に届く未進化/中間進化）を返す
+function getEvolutionTargets(dex, ivA, ivD, ivH) {
+  const baseList = (dexToSpecies[dex] || []).filter(isNormalForm);
   if (!baseList.length) return [];
-  const results = new Map();
+
+  const allNodes = new Map();
   function traverse(sp) {
-    if (sp.speciesId.includes('_mega') || sp.speciesId.includes('_shadow')) return;
-    if (!sp.evolutions || sp.evolutions.length === 0) {
-      results.set(sp.speciesId, sp);
-    } else {
-      sp.evolutions.forEach(evoId => {
-        const next = gmData.find(x => x.speciesId === evoId);
-        if (next) traverse(next);
-      });
-    }
+    if (!isNormalForm(sp) || allNodes.has(sp.speciesId)) return;
+    const nextList = (sp.evolutions || []).map(id => speciesById[id]).filter(isNormalForm);
+    const isFinal = nextList.length === 0;
+    allNodes.set(sp.speciesId, { sp, isFinal });
+    nextList.forEach(next => traverse(next));
   }
   baseList.forEach(sp => traverse(sp));
-  return results.size ? Array.from(results.values()) : [baseList[0]];
+
+  const targets = [];
+  allNodes.forEach(({ sp, isFinal }) => {
+    const sl = getRank(sp, ivA, ivD, ivH, 1500);
+    const hl = getRank(sp, ivA, ivD, ivH, 2500);
+    // 最終進化は常に採用。未進化・中間進化はSL(CP1400+)またはHL(CP2350+)に届く場合のみ採用
+    if (isFinal || sl.cp >= 1400 || hl.cp >= 2350) {
+      targets.push({ sp, isFinal, sl, hl });
+    }
+  });
+
+  // 最終進化を先に並べる
+  targets.sort((a, b) => (b.isFinal ? 1 : 0) - (a.isFinal ? 1 : 0));
+  return targets.length ? targets : [{ sp: baseList[0], isFinal: true, sl: getRank(baseList[0], ivA, ivD, ivH, 1500), hl: getRank(baseList[0], ivA, ivD, ivH, 2500) }];
 }
 
 function splitColumns(img) {
@@ -681,27 +714,26 @@ function renderAnnotatedImages() {
         borderColor = '#f28b82';
       } else {
         const plInfo = estimateCurrentPl(dex, entry.ivA, entry.ivD, entry.ivH, entry.cp);
-        const evos = getFinalEvolutions(dex);
+        const targets = getEvolutionTargets(dex, entry.ivA, entry.ivD, entry.ivH);
         let bestRank = 9999;
-        const usefulTexts = [];
+        const usefulMap = new Map(); // rankStr -> [evoJaNames]
         const overGoodTags = [];
 
-        evos.forEach(evo => {
-          const sl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 1500);
-          const hl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 2500);
+        targets.forEach(({ sp: evo, sl, hl }) => {
+          const evoJa = dexToJa[evo.dex] || evo.speciesName;
           const evolvedCp = (plInfo && plInfo.exact) ? calcCp(evo, entry.ivA, entry.ivD, entry.ivH, plInfo.plIdx) : null;
           const slOver = evolvedCp !== null && evolvedCp > 1500;
           const hlOver = evolvedCp !== null && evolvedCp > 2500;
 
           const parts = [];
-          if (!slOver && sl.rank <= limit) {
+          if (!slOver && sl.rank <= limit && sl.cp >= 1400) {
             parts.push(`S:${sl.rank}`);
             if (sl.rank < bestRank) bestRank = sl.rank;
           } else if (slOver && sl.rank <= limit) {
             if (!overGoodTags.includes('S超過')) overGoodTags.push('S超過');
           }
 
-          if (!hlOver && hl.rank <= limit) {
+          if (!hlOver && hl.rank <= limit && hl.cp >= 2350) {
             parts.push(`H:${hl.rank}`);
             if (hl.rank < bestRank) bestRank = hl.rank;
           } else if (hlOver && hl.rank <= limit) {
@@ -710,14 +742,33 @@ function renderAnnotatedImages() {
 
           if (parts.length > 0) {
             const combined = parts.join(' ');
-            if (!usefulTexts.includes(combined)) usefulTexts.push(combined);
+            if (!usefulMap.has(combined)) usefulMap.set(combined, []);
+            if (!usefulMap.get(combined).includes(evoJa)) usefulMap.get(combined).push(evoJa);
           }
         });
 
-        if (usefulTexts.length > 0) {
-          usefulTexts.slice(0, 2).forEach(t => labelItems.push({ text: t, type: 'main' }));
-          if (plInfo && plInfo.exact) {
-            labelItems.push({ text: `PL${plInfo.pl}`, type: 'sub' });
+        const usefulList = Array.from(usefulMap.entries());
+        if (usefulList.length > 0) {
+          if (usefulList.length === 1) {
+            const [rankStr, evoNames] = usefulList[0];
+            labelItems.push({ text: rankStr, type: 'main' });
+            const evoLabel = (evoNames.length === 1 && evoNames[0] === entry.name)
+              ? ''
+              : (evoNames.length > 1 ? evoNames[0].slice(0, 4) + '他' : evoNames[0]);
+            const subParts = [];
+            if (evoLabel) subParts.push(evoLabel);
+            if (plInfo && plInfo.exact) subParts.push(`PL${plInfo.pl}`);
+            if (subParts.length > 0) {
+              labelItems.push({ text: subParts.join(' '), type: 'sub' });
+            }
+          } else {
+            usefulList.slice(0, 2).forEach(([rankStr, evoNames]) => {
+              const shortName = evoNames[0].slice(0, 3);
+              labelItems.push({ text: `${shortName} ${rankStr}`, type: 'main' });
+            });
+            if (plInfo && plInfo.exact) {
+              labelItems.push({ text: `PL${plInfo.pl}`, type: 'sub' });
+            }
           }
 
           if (bestRank <= 25) {
@@ -847,24 +898,22 @@ function renderTable() {
       ? `PL${plInfo.pl} / <span class="editable" onclick="editCp(${idx})">CP${entry.cp}</span>`
       : `<span class="warn editable" onclick="editCp(${idx})">${entry.cp ? 'CP' + entry.cp + '?' : 'CP入力'}</span>`;
 
-    const evos = getFinalEvolutions(dex);
-    evos.forEach(evo => {
-      const sl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 1500);
-      const hl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 2500);
-
+    const targets = getEvolutionTargets(dex, entry.ivA, entry.ivD, entry.ivH);
+    targets.forEach(({ sp: evo, isFinal, sl, hl }) => {
       const evolvedCp = (plInfo && plInfo.exact) ? calcCp(evo, entry.ivA, entry.ivD, entry.ivH, plInfo.plIdx) : null;
       const slOver = evolvedCp !== null && evolvedCp > 1500;
       const hlOver = evolvedCp !== null && evolvedCp > 2500;
 
-      const slUsable = !slOver && sl.rank <= limit;
-      const hlUsable = !hlOver && hl.rank <= limit;
+      const slUsable = !slOver && sl.rank <= limit && sl.cp >= 1400;
+      const hlUsable = !hlOver && hl.rank <= limit && hl.cp >= 2350;
       const showTradeBadge = (slOver || hlOver) && !slUsable && !hlUsable;
 
       const jaEvoName = dexToJa[evo.dex] || evo.speciesName;
       const formTag = evo.speciesId.includes('_alolan') ? '(アローラ)' :
                       evo.speciesId.includes('_galarian') ? '(ガラル)' :
                       evo.speciesId.includes('_hisuian') ? '(ヒスイ)' :
-                      evo.speciesId.includes('_paldean') ? '(パルデア)' : '';
+                      evo.speciesId.includes('_paldean') ? '(パルデア)' :
+                      (!isFinal ? '(進化前/中間)' : '');
 
       const tr = document.createElement('tr');
       tr.innerHTML = `
@@ -1101,7 +1150,7 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   debugLines.push(`--- IV/CP 整合性解析ログ ---\n${resolveLogs.join('\n')}`);
   rawLog.textContent = debugLines.join('\n\n');
   renderAll();
-  status.textContent = `解析完了（${detectedEntries.length}件検出・IV/CP整合チェック済）`;
+  status.textContent = `解析完了（${detectedEntries.length}件検出・進化先反映済）`;
 });
 
 function loadImageFromUrl(url) {
