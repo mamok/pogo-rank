@@ -1,3 +1,9 @@
+アップロードしたスクリーンショットを画面内にプレビュー表示し、結果表と見比べられるようにした `index.html` です。
+
+* **複数枚対応**：横並びでスクロール表示され、何枚目の画像かをラベル表示します。
+* **タップで拡大／縮小**：プレビュー画像をタップすると画面幅いっぱいに拡大し、もう一度タップすると元のサイズに戻ります（OCRが読み飛ばした個体や隠れた文字を目視確認しやすくなります）。
+
+```html
 <!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -16,6 +22,18 @@
   .file-label { display: block; background: #2b5278; color: #fff; text-align: center; padding: 12px; border-radius: 8px; font-weight: bold; font-size: 0.95rem; cursor: pointer; }
   input[type="file"] { display: none; }
   #status { font-size: 0.82rem; color: #8ab4f8; margin-top: 8px; line-height: 1.4; word-break: break-all; }
+
+  /* プレビュー表示エリア */
+  #previewContainer { display: none; margin-top: 10px; border-top: 1px solid #2e2e2e; padding-top: 10px; }
+  .preview-hint { font-size: 0.72rem; color: #888; margin-bottom: 6px; }
+  .preview-list { display: flex; gap: 8px; overflow-x: auto; align-items: flex-start; padding-bottom: 4px; }
+  .preview-list.expanded { flex-direction: column; overflow-x: visible; }
+  .preview-item { flex: 0 0 auto; position: relative; }
+  .preview-list.expanded .preview-item { width: 100%; }
+  .preview-item img { height: 200px; width: auto; border-radius: 6px; border: 1px solid #444; display: block; cursor: pointer; }
+  .preview-list.expanded .preview-item img { width: 100%; height: auto; }
+  .preview-badge { position: absolute; top: 4px; left: 4px; background: rgba(0,0,0,0.75); color: #fff; font-size: 0.68rem; padding: 2px 6px; border-radius: 4px; pointer-events: none; }
+
   table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
   th, td { border-bottom: 1px solid #2e2e2e; padding: 8px 4px; text-align: left; vertical-align: middle; }
   th { color: #999; font-weight: normal; font-size: 0.75rem; }
@@ -36,6 +54,11 @@
   <label class="file-label" for="imgInput">📷 スクショを選択（複数可）</label>
   <input type="file" id="imgInput" accept="image/*" multiple>
   <div id="status">初期化中...</div>
+
+  <div id="previewContainer">
+    <div class="preview-hint">※画像タップで拡大 / 縮小</div>
+    <div class="preview-list" id="previewList"></div>
+  </div>
 </div>
 
 <div class="box" style="padding: 6px 10px; overflow-x: auto;">
@@ -81,7 +104,6 @@ function clearCache() {
   location.reload();
 }
 
-// 複数URLのフォールバック取得
 async function fetchWithFallback(urls, label) {
   let lastErr = '';
   for (const url of urls) {
@@ -128,7 +150,6 @@ async function initData() {
         evolutions: p.evolutions || []
       }));
 
-      // CSVパース (pokemon_species_id,local_language_id,name,genus)
       const lines = csvText.split(/\r?\n/);
       for (let i = 1; i < lines.length; i++) {
         const cols = lines[i].split(',');
@@ -261,16 +282,37 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   if (!files.length) return;
   const status = document.getElementById('status');
   const tbody = document.querySelector('#resultTable tbody');
+  const previewContainer = document.getElementById('previewContainer');
+  const previewList = document.getElementById('previewList');
+
   tbody.innerHTML = '';
+  previewList.innerHTML = '';
+  previewList.classList.remove('expanded');
+  previewContainer.style.display = 'block';
+
+  // 先に全画像をプレビュー表示
+  const loadedImages = [];
+  for (let f = 0; f < files.length; f++) {
+    const objUrl = URL.createObjectURL(files[f]);
+    const item = document.createElement('div');
+    item.className = 'preview-item';
+    item.innerHTML = `<span class="preview-badge">#${f + 1}</span><img src="${objUrl}" alt="スクショ${f + 1}">`;
+    item.querySelector('img').addEventListener('click', () => {
+      previewList.classList.toggle('expanded');
+    });
+    previewList.appendChild(item);
+
+    const img = await loadImageFromUrl(objUrl);
+    loadedImages.push(img);
+  }
 
   status.textContent = 'OCRエンジン起動中...';
   const worker = await Tesseract.createWorker('jpn+eng');
   let hitCount = 0;
 
-  for (let f = 0; f < files.length; f++) {
-    status.textContent = `解析中 (${f + 1} / ${files.length} 枚目)...`;
-    const img = await loadImage(files[f]);
-    const canvas = preprocessCanvas(img);
+  for (let f = 0; f < loadedImages.length; f++) {
+    status.textContent = `解析中 (${f + 1} / ${loadedImages.length} 枚目)...`;
+    const canvas = preprocessCanvas(loadedImages[f]);
 
     const { data: { text } } = await worker.recognize(canvas);
     const regex = /([ァ-ヶーヴ]{2,8})\s*([0-9A-Fa-f]{3})/g;
@@ -318,11 +360,11 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   status.textContent = `解析完了（${hitCount}件検出）`;
 });
 
-function loadImage(file) {
+function loadImageFromUrl(url) {
   return new Promise(resolve => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.src = URL.createObjectURL(file);
+    img.src = url;
   });
 }
 
@@ -330,3 +372,5 @@ initData();
 </script>
 </body>
 </html>
+
+```
