@@ -6,7 +6,17 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>PoGO PvP順位判定</title>
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>
+  window.addEventListener('error', function(e) {
+    var el = document.getElementById('status');
+    if (el) el.textContent = 'JSエラー: ' + e.message + ' (行:' + e.lineno + ')';
+  });
+  window.addEventListener('unhandledrejection', function(e) {
+    var el = document.getElementById('status');
+    if (el) el.textContent = '非同期エラー: ' + (e.reason && e.reason.message ? e.reason.message : e.reason);
+  });
+</script>
+<script defer src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <style>
   * { box-sizing: border-box; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; margin: 0; padding: 14px; background: #121212; color: #eee; }
@@ -157,9 +167,84 @@ function clearCache() {
 async function fetchWithFallback(urls, label) {
   let lastErr = '';
   for (const url of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
     try {
-      const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`); return res; } catch (e) { lastErr = `${label}: ${e.message}`; } } throw new Error(lastErr); }  async function initData() { const status = document.getElementById('status'); try { const cached = JSON.parse(localStorage.getItem(CACHE_KEY) \vert{}\vert{} 'null'); if (cached && (Date.now() - cached.ts < CACHE_TTL)) { gmData = cached.gm; jaToDex = cached.jaToDex; dexToJa = cached.dexToJa; } else { status.textContent = '最新種族値・日本語辞書をダウンロード中...'; const [gmRes, csvRes] = await Promise.all([ fetchWithFallback([ 'https://cdn.jsdelivr.net/gh/pvpoke/pvpoke@master/src/data/gamemaster.json', 'https://raw.githubusercontent.com/pvpoke/pvpoke/master/src/data/gamemaster.json' ], '種族値データ'), fetchWithFallback([ 'https://cdn.jsdelivr.net/gh/PokeAPI/pokeapi@master/data/v2/csv/pokemon_species_names.csv', 'https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/pokemon_species_names.csv' ], '日本語名辞書') ]);  const gmJson = await gmRes.json(); const csvText = await csvRes.text();  gmData = gmJson.pokemon.map(p => ({ speciesId: p.speciesId, speciesName: p.speciesName, dex: p.dex, baseStats: p.baseStats, evolutions: p.evolutions \vert{}\vert{} [] }));  const lines = csvText.split(/\r?\n/); for (let i = 1; i < lines.length; i++) { const cols = lines[i].split(','); if (cols.length >= 3 && cols[1] === '1') { const dex = parseInt(cols[0], 10); const name = cols[2].trim(); if (dex && name) { jaToDex[name] = dex; dexToJa[dex] = name; } } }  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), gm: gmData, jaToDex, dexToJa })); } catch (storageErr) {} }  gmData.forEach(p => { if (!dexToSpecies[p.dex]) dexToSpecies[p.dex] = []; dexToSpecies[p.dex].push(p); });  status.textContent = `準備完了（登録種数: ${Object.keys(jaToDex).length}種）：スクショを選択してください`;
+      const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res;
+    } catch (e) {
+      clearTimeout(timer);
+      lastErr = `${label}: ${e.name === 'AbortError' ? 'タイムアウト' : e.message}`;
+    }
+  }
+  throw new Error(lastErr);
+}
+
+async function initData() {
+  const status = document.getElementById('status');
+  status.textContent = '辞書キャッシュを確認中...';
+  try {
+    let cached = null;
+    try {
+      cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    } catch (parseErr) {
+      localStorage.removeItem(CACHE_KEY);
+    }
+
+    if (cached && cached.gm && cached.jaToDex && (Date.now() - cached.ts < CACHE_TTL)) {
+      gmData = cached.gm;
+      jaToDex = cached.jaToDex;
+      dexToJa = cached.dexToJa || {};
+    } else {
+      status.textContent = '最新種族値・日本語辞書をダウンロード中...';
+      const [gmRes, csvRes] = await Promise.all([
+        fetchWithFallback([
+          'https://cdn.jsdelivr.net/gh/pvpoke/pvpoke@master/src/data/gamemaster.json',
+          'https://raw.githubusercontent.com/pvpoke/pvpoke/master/src/data/gamemaster.json'
+        ], '種族値データ'),
+        fetchWithFallback([
+          'https://cdn.jsdelivr.net/gh/PokeAPI/pokeapi@master/data/v2/csv/pokemon_species_names.csv',
+          'https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/pokemon_species_names.csv'
+        ], '日本語名辞書')
+      ]);
+
+      const gmJson = await gmRes.json();
+      const csvText = await csvRes.text();
+
+      gmData = gmJson.pokemon.map(p => ({
+        speciesId: p.speciesId,
+        speciesName: p.speciesName,
+        dex: p.dex,
+        baseStats: p.baseStats,
+        evolutions: p.evolutions || []
+      }));
+
+      const lines = csvText.split(/\r?\n/);
+      for (let i = 1; i < lines.length; i++) {
+        const cols = lines[i].split(',');
+        if (cols.length >= 3 && cols[1] === '1') {
+          const dex = parseInt(cols[0], 10);
+          const name = cols[2].trim();
+          if (dex && name) {
+            jaToDex[name] = dex;
+            dexToJa[dex] = name;
+          }
+        }
+      }
+
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), gm: gmData, jaToDex, dexToJa }));
+      } catch (storageErr) {}
+    }
+
+    gmData.forEach(p => {
+      if (!dexToSpecies[p.dex]) dexToSpecies[p.dex] = [];
+      dexToSpecies[p.dex].push(p);
+    });
+
+    status.textContent = `準備完了（登録種数: ${Object.keys(jaToDex).length}種）：スクショを選択してください`;
   } catch (e) {
     status.textContent = 'データ取得エラー: ' + e.message;
   }
@@ -174,7 +259,6 @@ function calcCp(species, ivA, ivD, ivH, plIdx) {
   return Math.max(10, Math.floor((atk * Math.sqrt(def) * Math.sqrt(hpRaw)) / 10));
 }
 
-// 現在CPから現在PLを逆算（野生・タスク産の整数PLを優先）
 function estimateCurrentPl(dex, ivA, ivD, ivH, currentCp) {
   if (!currentCp || currentCp < 10) return null;
   const forms = (dexToSpecies[dex] || []).filter(p => !p.speciesId.includes('_mega') && !p.speciesId.includes('_shadow'));
@@ -186,7 +270,6 @@ function estimateCurrentPl(dex, ivA, ivD, ivH, currentCp) {
       if (calcCp(sp, ivA, ivD, ivH, i) === currentCp) exactIndices.push(i);
     }
     if (exactIndices.length > 0) {
-      // 整数PL（偶数index）があれば優先、なければ最小候補
       const intIdx = exactIndices.find(idx => idx % 2 === 0);
       const chosen = intIdx !== undefined ? intIdx : exactIndices[0];
       return { plIdx: chosen, pl: (1 + chosen * 0.5).toFixed(1), exact: true };
@@ -225,7 +308,15 @@ function getRank(species, ivA, ivD, ivH, maxCp) {
     list.sort((x, y) => y.scp - x.scp);
     const map = {};
     list.forEach((item, idx) => {
-      map[`${item.a}-${item.d}-${item.h}`] = { rank: idx + 1, cp: item.cp, pl: (1 + item.plIdx * 0.5).toFixed(1) }; }); rankCache[key] = map; } return rankCache[key][`${ivA}-${ivD}-${ivH}`];
+      map[`${item.a}-${item.d}-${item.h}`] = {
+        rank: idx + 1,
+        cp: item.cp,
+        pl: (1 + item.plIdx * 0.5).toFixed(1)
+      };
+    });
+    rankCache[key] = map;
+  }
+  return rankCache[key][`${ivA}-${ivD}-${ivH}`];
 }
 
 function getFinalEvolutions(dex) {
@@ -277,7 +368,6 @@ function normalizeHex(rawHex) {
 
 function extractCpFromLine(line) {
   const compact = line.replace(/[\s ]+/g, '');
-  // cp377, +420, CP2053 などを抽出
   const m = compact.match(/(?:cp|CP|\+|＋)([0-9OoIlSs]{2,4})/);
   if (!m) return null;
   const numStr = m[1].replace(/[Oo]/g, '0').replace(/[Il]/g, '1').replace(/[Ss]/g, '5');
@@ -293,7 +383,21 @@ function formatLeagueCell(rankObj, evo, entry, plInfo, maxCp) {
     return `<td class="over"><strong>超過→交換</strong><span class="sub">進化CP${evolvedCp}<br>(元${rankObj.rank}位)</span></td>`;
   }
   const cls = rankObj.rank <= 100 ? 'top' : rankObj.rank <= 300 ? 'mid' : '';
-  return `<td class="${cls}">${rankObj.rank}位<span class="sub">PL${rankObj.pl}<br>CP${rankObj.cp}</span></td>`; }  function renderTable() { const tbody = document.getElementById('resultBody'); tbody.innerHTML = '';  if (detectedEntries.length === 0) { tbody.innerHTML = '<tr><td colspan="4" class="empty">16進数付きの個体名を検出できませんでした</td></tr>'; return; }  detectedEntries.forEach((entry, idx) => { const dex = jaToDex[entry.name]; const cpLabel = entry.cp ? `CP${entry.cp}` : 'CP未取得';
+  return `<td class="${cls}">${rankObj.rank}位<span class="sub">PL${rankObj.pl}<br>CP${rankObj.cp}</span></td>`;
+}
+
+function renderTable() {
+  const tbody = document.getElementById('resultBody');
+  tbody.innerHTML = '';
+
+  if (detectedEntries.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty">16進数付きの個体名を検出できませんでした</td></tr>';
+    return;
+  }
+
+  detectedEntries.forEach((entry, idx) => {
+    const dex = jaToDex[entry.name];
+    const cpLabel = entry.cp ? `CP${entry.cp}` : 'CP未取得';
 
     if (!dex) {
       const tr = document.createElement('tr');
@@ -312,4 +416,178 @@ function formatLeagueCell(rankObj, evo, entry, plInfo, maxCp) {
     const plInfo = estimateCurrentPl(dex, entry.ivA, entry.ivD, entry.ivH, entry.cp);
     const plText = plInfo && plInfo.exact
       ? `PL${plInfo.pl} / <span class="editable" onclick="editCp(${idx})">CP${entry.cp}</span>`
-      : `<span class="warn editable" onclick="editCp(${idx})
+      : `<span class="warn editable" onclick="editCp(${idx})">${entry.cp ? 'CP' + entry.cp + '?' : 'CP入力'}</span>`;
+
+    const evos = getFinalEvolutions(dex);
+    evos.forEach(evo => {
+      const sl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 1500);
+      const hl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 2500);
+
+      const evolvedCp = (plInfo && plInfo.exact) ? calcCp(evo, entry.ivA, entry.ivD, entry.ivH, plInfo.plIdx) : null;
+      const slOver = evolvedCp !== null && evolvedCp > 1500;
+      const hlOver = evolvedCp !== null && evolvedCp > 2500;
+
+      const slUsable = !slOver && sl.rank <= 300;
+      const hlUsable = !hlOver && hl.rank <= 300;
+      const showTradeBadge = (slOver || hlOver) && !slUsable && !hlUsable;
+
+      const jaEvoName = dexToJa[evo.dex] || evo.speciesName;
+      const formTag = evo.speciesId.includes('_alolan') ? '(アローラ)' :
+                      evo.speciesId.includes('_galarian') ? '(ガラル)' :
+                      evo.speciesId.includes('_hisuian') ? '(ヒスイ)' :
+                      evo.speciesId.includes('_paldean') ? '(パルデア)' : '';
+
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>
+          <strong class="editable" onclick="editName(${idx})">${entry.name}</strong>${showTradeBadge ? '<span class="trade-badge">交換</span>' : ''}
+          <span class="sub"><span class="editable" onclick="editHex(${idx})">${entry.hex}</span> (${entry.ivA}-${entry.ivD}-${entry.ivH})</span>
+          <span class="sub">${plText}</span>
+        </td>
+        <td>${jaEvoName}<span class="sub">${formTag}</span></td>
+        ${formatLeagueCell(sl, evo, entry, plInfo, 1500)}
+        ${formatLeagueCell(hl, evo, entry, plInfo, 2500)}
+      `;
+      tbody.appendChild(tr);
+    });
+  });
+}
+
+function editName(idx) {
+  const entry = detectedEntries[idx];
+  const nextName = prompt('正しいポケモン名（カタカナ）を入力してください', entry.name);
+  if (!nextName) return;
+  const trimmed = nextName.trim();
+  if (!jaToDex[trimmed]) {
+    alert(`「${trimmed}」は辞書に見つかりません`);
+    return;
+  }
+  entry.name = trimmed;
+  renderTable();
+}
+
+function editHex(idx) {
+  const entry = detectedEntries[idx];
+  const nextHex = prompt('正しい16進数個体値（3桁・例: 6FD）を入力してください', entry.hex);
+  if (!nextHex) return;
+  const cleaned = nextHex.trim().toUpperCase();
+  if (!/^[0-9A-F]{3}$/.test(cleaned)) {
+    alert('0〜9、A〜Fの3桁で入力してください');
+    return;
+  }
+  entry.hex = cleaned;
+  entry.ivA = parseInt(cleaned[0], 16);
+  entry.ivD = parseInt(cleaned[1], 16);
+  entry.ivH = parseInt(cleaned[2], 16);
+  renderTable();
+}
+
+function editCp(idx) {
+  const entry = detectedEntries[idx];
+  const nextCp = prompt('現在のCP（半角数字）を入力してください', entry.cp || '');
+  if (nextCp === null) return;
+  const val = parseInt(nextCp.trim(), 10);
+  if (isNaN(val) || val < 10 || val > 6000) {
+    alert('10〜6000の数字で入力してください');
+    return;
+  }
+  entry.cp = val;
+  renderTable();
+}
+
+document.getElementById('imgInput').addEventListener('change', async (e) => {
+  const files = e.target.files;
+  if (!files.length) return;
+  const status = document.getElementById('status');
+  const tbody = document.getElementById('resultBody');
+  const previewContainer = document.getElementById('previewContainer');
+  const previewList = document.getElementById('previewList');
+  const rawLog = document.getElementById('rawLog');
+
+  if (typeof Tesseract === 'undefined') {
+    status.textContent = 'エラー: OCRライブラリ(Tesseract.js)が読み込まれていません。ページを再読み込みしてください。';
+    return;
+  }
+
+  tbody.innerHTML = '';
+  previewList.innerHTML = '';
+  previewList.classList.remove('expanded');
+  previewContainer.style.display = 'block';
+  detectedEntries = [];
+  let debugLines = [];
+
+  const loadedImages = [];
+  for (let f = 0; f < files.length; f++) {
+    const objUrl = URL.createObjectURL(files[f]);
+    const item = document.createElement('div');
+    item.className = 'preview-item';
+    item.innerHTML = `<span class="preview-badge">#${f + 1}</span><img src="${objUrl}" alt="スクショ${f + 1}">`;
+    item.querySelector('img').addEventListener('click', () => {
+      previewList.classList.toggle('expanded');
+    });
+    previewList.appendChild(item);
+
+    const img = await loadImageFromUrl(objUrl);
+    loadedImages.push(img);
+  }
+
+  status.textContent = 'OCRエンジン起動中...';
+  const worker = await Tesseract.createWorker('jpn+eng');
+
+  for (let f = 0; f < loadedImages.length; f++) {
+    const colCanvases = splitColumns(loadedImages[f]);
+    for (let c = 0; c < 3; c++) {
+      status.textContent = `解析中 (${f + 1}/${loadedImages.length}枚目・${c + 1}/3列)...`;
+      const { data: { text } } = await worker.recognize(colCanvases[c]);
+      debugLines.push(`--- 画像#${f + 1} 列${c + 1} ---\n${text.trim()}`);
+
+      const lines = text.split(/\r?\n/);
+      let lastCp = null;
+
+      for (const rawLine of lines) {
+        const cpFound = extractCpFromLine(rawLine);
+        if (cpFound !== null) {
+          lastCp = cpFound;
+          continue;
+        }
+
+        const compact = rawLine.replace(/[\s ]+/g, '');
+        const match = compact.match(/([ァ-ヶーヴ]{2,10})([0-9A-Fa-fSsGgOoQIlZz]{3})/);
+        if (!match) continue;
+
+        const rawName = match[1];
+        const hex = normalizeHex(match[2]);
+        if (!/^[0-9A-F]{3}$/.test(hex)) continue;
+
+        const matchedName = findClosestName(rawName) || rawName;
+        detectedEntries.push({
+          name: matchedName,
+          hex,
+          ivA: parseInt(hex[0], 16),
+          ivD: parseInt(hex[1], 16),
+          ivH: parseInt(hex[2], 16),
+          cp: lastCp
+        });
+        lastCp = null;
+      }
+    }
+  }
+
+  await worker.terminate();
+  rawLog.textContent = debugLines.join('\n\n');
+  renderTable();
+  status.textContent = `解析完了（${detectedEntries.length}件検出・名前/IV/CPタップで修正可）`;
+});
+
+function loadImageFromUrl(url) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.src = url;
+  });
+}
+
+window.addEventListener('DOMContentLoaded', initData);
+</script>
+</body>
+</html>
