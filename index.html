@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>PoGO PvP順位判定</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; margin: 0; padding: 14px; background: #121212; color: #eee; }
+  h1 { font-size: 1.05rem; margin: 0 0 10px 0; display: flex; justify-content: space-between; align-items: center; }
+  .btn-reset { background: #2c2c2c; color: #aaa; border: 1px solid #444; border-radius: 6px; padding: 4px 8px; font-size: 0.72rem; }
+  .box { background: #1e1e1e; padding: 12px; border-radius: 10px; margin-bottom: 12px; border: 1px solid #2a2a2a; }
+  .file-label { display: block; background: #2b5278; color: #fff; text-align: center; padding: 12px; border-radius: 8px; font-weight: bold; font-size: 0.95rem; cursor: pointer; }
+  input[type="file"] { display: none; }
+  #status { font-size: 0.82rem; color: #8ab4f8; margin-top: 8px; line-height: 1.4; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  th, td { border-bottom: 1px solid #2e2e2e; padding: 8px 4px; text-align: left; vertical-align: middle; }
+  th { color: #999; font-weight: normal; font-size: 0.75rem; }
+  .top { color: #81c995; font-weight: bold; }
+  .mid { color: #fdd663; font-weight: bold; }
+  .sub { color: #888; font-size: 0.72rem; display: block; }
+  .empty { text-align: center; color: #666; padding: 20px 0; }
+</style>
+</head>
+<body>
+
+<h1>
+  <span>PoGO ボックス SL/HL順位</span>
+  <button class="btn-reset" onclick="clearCache()">辞書更新</button>
+</h1>
+
+<div class="box">
+  <label class="file-label" for="imgInput">📷 スクショを選択（複数可）</label>
+  <input type="file" id="imgInput" accept="image/*" multiple>
+  <div id="status">初期化中...</div>
+</div>
+
+<div class="box" style="padding: 6px 10px; overflow-x: auto;">
+  <table id="resultTable">
+    <thead>
+      <tr>
+        <th>個体 (IV)</th>
+        <th>進化先</th>
+        <th>SL (1500)</th>
+        <th>HL (2500)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td colspan="4" class="empty">画像を選択するとここに結果が出ます</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<script>
+const CPM = [
+  0.094, 0.135137432, 0.16639787, 0.192650919, 0.21573247, 0.236572661, 0.25572005, 0.273530381, 0.29024988, 0.306057377,
+  0.3210876, 0.335445036, 0.34921268, 0.362457751, 0.37523559, 0.387592406, 0.39956728, 0.411193551, 0.4225, 0.432926419,
+  0.44310755, 0.453059958, 0.46279839, 0.472336083, 0.48168495, 0.4908558, 0.49985844, 0.508701765, 0.51739395, 0.525942511,
+  0.53435433, 0.542635767, 0.55079269, 0.558830576, 0.56675452, 0.574569153, 0.58227891, 0.589887917, 0.5974, 0.604818814,
+  0.61215729, 0.619404122, 0.62656713, 0.633649143, 0.64065295, 0.647580966, 0.65443563, 0.661219252, 0.667934, 0.674581896,
+  0.68116492, 0.687684904, 0.69414365, 0.70054287, 0.70688421, 0.713169109, 0.71939909, 0.725575614, 0.7317, 0.734741009,
+  0.73776948, 0.740785574, 0.74378943, 0.746781211, 0.74976104, 0.752729087, 0.75568551, 0.758630378, 0.76156384, 0.764486065,
+  0.76739717, 0.770297266, 0.7731865, 0.776064962, 0.77893275, 0.781790055, 0.78463697, 0.787473578, 0.7903, 0.792803968,
+  0.79530001, 0.797800015, 0.8003, 0.802799995, 0.8053, 0.8078, 0.81029999, 0.812799985, 0.81529999, 0.81779999,
+  0.82029999, 0.82279999, 0.82529999, 0.82779999, 0.83029999, 0.83279999, 0.83529999, 0.83779999, 0.84029999
+];
+
+let gmData = [];
+let jaToDex = {};
+let dexToJa = {};
+let dexToSpecies = {};
+const rankCache = {};
+const CACHE_KEY = 'pogo_rank_master_v1';
+const CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
+
+function clearCache() {
+  localStorage.removeItem(CACHE_KEY);
+  location.reload();
+}
+
+async function initData() {
+  const status = document.getElementById('status');
+  try {
+    const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    if (cached && (Date.now() - cached.ts < CACHE_TTL)) {
+      gmData = cached.gm;
+      jaToDex = cached.jaToDex;
+      dexToJa = cached.dexToJa;
+    } else {
+      status.textContent = '最新種族値・日本語辞書をダウンロード中（初回のみ数秒）...';
+      const [gmRes, apiRes] = await Promise.all([
+        fetch('https://raw.githubusercontent.com/pvpoke/pvpoke/master/src/data/gamemaster.json'),
+        fetch('https://beta.pokeapi.co/graphql/v1beta', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query: `{ pokemon_v2_pokemonspeciesname(where: {language_id: {_eq: 1}}) { name pokemon_species_id } }`
+          })
+        })
+      ]);
+      const gmJson = await gmRes.json();
+      const apiJson = await apiRes.json();
+
+      gmData = gmJson.pokemon.map(p => ({
+        speciesId: p.speciesId,
+        speciesName: p.speciesName,
+        dex: p.dex,
+        baseStats: p.baseStats,
+        evolutions: p.evolutions || []
+      }));
+
+      apiJson.data.pokemon_v2_pokemonspeciesname.forEach(item => {
+        jaToDex[item.name] = item.pokemon_species_id;
+        dexToJa[item.pokemon_species_id] = item.name;
+      });
+
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), gm: gmData, jaToDex, dexToJa }));
+      } catch (storageErr) {
+        // 容量制限時はメモリ上のみで続行
+      }
+    }
+
+    gmData.forEach(p => {
+      if (!dexToSpecies[p.dex]) dexToSpecies[p.dex] = [];
+      dexToSpecies[p.dex].push(p);
+    });
+
+    status.textContent = '準備完了：ボックスのスクショを選択してください';
+  } catch (e) {
+    status.textContent = 'データ取得エラー: ' + e.message;
+  }
+}
+
+function getRank(species, ivA, ivD, ivH, maxCp) {
+  const key = `${species.speciesId}_${maxCp}`;
+  if (!rankCache[key]) {
+    const list = [];
+    const { atk: bA, def: bD, hp: bH } = species.baseStats;
+    for (let a = 0; a <= 15; a++) {
+      for (let d = 0; d <= 15; d++) {
+        for (let h = 0; h <= 15; h++) {
+          let bestScp = 0, bestCp = 0;
+          for (let i = 0; i < CPM.length; i++) {
+            const c = CPM[i];
+            const atk = (bA + a) * c;
+            const def = (bD + d) * c;
+            const hpRaw = (bH + h) * c;
+            const cp = Math.max(10, Math.floor((atk * Math.sqrt(def) * Math.sqrt(hpRaw)) / 10));
+            if (cp <= maxCp) {
+              bestCp = cp;
+              bestScp = atk * def * Math.floor(hpRaw);
+            } else {
+              break;
+            }
+          }
+          list.push({ a, d, h, scp: bestScp, cp: bestCp });
+        }
+      }
+    }
+    list.sort((x, y) => y.scp - x.scp);
+    const map = {};
+    list.forEach((item, idx) => {
+      map[`${item.a}-${item.d}-${item.h}`] = { rank: idx + 1, cp: item.cp };
+    });
+    rankCache[key] = map;
+  }
+  return rankCache[key][`${ivA}-${ivD}-${ivH}`];
+}
+
+function getFinalEvolutions(dex) {
+  const baseList = dexToSpecies[dex] || [];
+  if (!baseList.length) return [];
+  const results = new Map();
+  function traverse(sp) {
+    if (sp.speciesId.includes('_mega') || sp.speciesId.includes('_shadow')) return;
+    if (!sp.evolutions || sp.evolutions.length === 0) {
+      results.set(sp.speciesId, sp);
+    } else {
+      sp.evolutions.forEach(evoId => {
+        const next = gmData.find(x => x.speciesId === evoId);
+        if (next) traverse(next);
+      });
+    }
+  }
+  baseList.forEach(sp => traverse(sp));
+  return results.size ? Array.from(results.values()) : [baseList[0]];
+}
+
+function findClosestName(raw) {
+  if (jaToDex[raw]) return raw;
+  let best = null, minDist = 3;
+  for (const name of Object.keys(jaToDex)) {
+    if (Math.abs(name.length - raw.length) > 2) continue;
+    const d = levenshtein(raw, name);
+    if (d < minDist) { minDist = d; best = name; }
+  }
+  return best;
+}
+
+function levenshtein(a, b) {
+  const m = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) m[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      m[i][j] = a[i-1] === b[j-1] ? m[i-1][j-1] : Math.min(m[i-1][j-1], m[i][j-1], m[i-1][j]) + 1;
+    }
+  }
+  return m[a.length][b.length];
+}
+
+// コントラスト強調前処理
+function preprocessCanvas(img) {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const cropY = Math.floor(img.height * 0.18);
+  const cropH = Math.floor(img.height * 0.74);
+  const scale = 1.6;
+  canvas.width = Math.floor(img.width * scale);
+  canvas.height = Math.floor(cropH * scale);
+  ctx.drawImage(img, 0, cropY, img.width, cropH, 0, 0, canvas.width, canvas.height);
+
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    // グレースケール化＋文字の濃さを強調
+    const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    const val = gray < 155 ? 0 : 255;
+    d[i] = d[i + 1] = d[i + 2] = val;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return canvas;
+}
+
+document.getElementById('imgInput').addEventListener('change', async (e) => {
+  const files = e.target.files;
+  if (!files.length) return;
+  const status = document.getElementById('status');
+  const tbody = document.querySelector('#resultTable tbody');
+  tbody.innerHTML = '';
+
+  status.textContent = 'OCRエンジン起動中...';
+  const worker = await Tesseract.createWorker('jpn+eng');
+  let hitCount = 0;
+
+  for (let f = 0; f < files.length; f++) {
+    status.textContent = `解析中 (${f + 1} / ${files.length} 枚目)...`;
+    const img = await loadImage(files[f]);
+    const canvas = preprocessCanvas(img);
+
+    const { data: { text } } = await worker.recognize(canvas);
+    const regex = /([ァ-ヶーヴ]{2,8})\s*([0-9A-Fa-f]{3})/g;
+    let match;
+
+    while ((match = regex.exec(text)) !== null) {
+      const rawName = match[1];
+      const hex = match[2].toUpperCase();
+      const ivA = parseInt(hex[0], 16);
+      const ivD = parseInt(hex[1], 16);
+      const ivH = parseInt(hex[2], 16);
+
+      const matchedName = findClosestName(rawName);
+      if (!matchedName) continue;
+
+      const dex = jaToDex[matchedName];
+      const evos = getFinalEvolutions(dex);
+
+      evos.forEach(evo => {
+        hitCount++;
+        const sl = getRank(evo, ivA, ivD, ivH, 1500);
+        const hl = getRank(evo, ivA, ivD, ivH, 2500);
+        const jaEvoName = dexToJa[evo.dex] || evo.speciesName;
+        const formTag = evo.speciesId.includes('_alolan') ? '(アローラ)' :
+                        evo.speciesId.includes('_galarian') ? '(ガラル)' :
+                        evo.speciesId.includes('_hisuian') ? '(ヒスイ)' :
+                        evo.speciesId.includes('_paldean') ? '(パルデア)' : '';
+
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><strong>${matchedName}</strong><span class="sub">${hex} (${ivA}-${ivD}-${ivH})</span></td>
+          <td>${jaEvoName}<span class="sub">${formTag}</span></td>
+          <td class="${sl.rank <= 100 ? 'top' : sl.rank <= 300 ? 'mid' : ''}">${sl.rank}位<span class="sub">CP${sl.cp}</span></td>
+          <td class="${hl.rank <= 100 ? 'top' : hl.rank <= 300 ? 'mid' : ''}">${hl.rank}位<span class="sub">CP${hl.cp}</span></td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+  }
+
+  await worker.terminate();
+  if (hitCount === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty">16進数付きの個体名を検出できませんでした</td></tr>';
+  }
+  status.textContent = `解析完了（${hitCount}件検出）`;
+});
+
+function loadImage(file) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+initData();
+</script>
+</body>
+</html>
