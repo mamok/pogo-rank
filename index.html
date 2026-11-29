@@ -27,13 +27,15 @@
   .preview-list.expanded .preview-item img { width: 100%; height: auto; }
   .preview-badge { position: absolute; top: 4px; left: 4px; background: rgba(0,0,0,0.75); color: #fff; font-size: 0.68rem; padding: 2px 6px; border-radius: 4px; pointer-events: none; }
 
-  table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
   th, td { border-bottom: 1px solid #2e2e2e; padding: 8px 4px; text-align: left; vertical-align: middle; }
-  th { color: #999; font-weight: normal; font-size: 0.75rem; }
+  th { color: #999; font-weight: normal; font-size: 0.72rem; }
   .top { color: #81c995; font-weight: bold; }
   .mid { color: #fdd663; font-weight: bold; }
   .warn { color: #f28b82; }
-  .sub { color: #888; font-size: 0.72rem; display: block; margin-top: 2px; }
+  .over { color: #f28b82; }
+  .trade-badge { display: inline-block; background: #5c2b29; color: #f28b82; border: 1px solid #8c3f3b; font-size: 0.66rem; padding: 1px 4px; border-radius: 4px; font-weight: bold; margin-left: 3px; }
+  .sub { color: #888; font-size: 0.7rem; display: block; margin-top: 2px; line-height: 1.3; }
   .editable { border-bottom: 1px dashed #666; cursor: pointer; display: inline-block; }
   .empty { text-align: center; color: #666; padding: 20px 0; }
 
@@ -59,11 +61,11 @@
   </div>
 </div>
 
-<div class="box" style="padding: 6px 10px; overflow-x: auto;">
+<div class="box" style="padding: 6px 8px; overflow-x: auto;">
   <table id="resultTable">
     <thead>
       <tr>
-        <th>個体 (IV)</th>
+        <th>個体 / 現在PL</th>
         <th>進化先</th>
         <th>SL (1500)</th>
         <th>HL (2500)</th>
@@ -125,11 +127,7 @@ function weightedDistance(a, b) {
   for (let i = 1; i <= a.length; i++) {
     for (let j = 1; j <= b.length; j++) {
       const cost = charSubCost(a[i - 1], b[j - 1]);
-      m[i][j] = Math.min(
-        m[i - 1][j] + 1.0,
-        m[i][j - 1] + 1.0,
-        m[i - 1][j - 1] + cost
-      );
+      m[i][j] = Math.min(m[i - 1][j] + 1.0, m[i][j - 1] + 1.0, m[i - 1][j - 1] + cost);
     }
   }
   return m[a.length][b.length];
@@ -161,74 +159,40 @@ async function fetchWithFallback(urls, label) {
   for (const url of urls) {
     try {
       const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res;
-    } catch (e) {
-      lastErr = `${label}: ${e.message}`;
-    }
-  }
-  throw new Error(lastErr);
-}
-
-async function initData() {
-  const status = document.getElementById('status');
-  try {
-    const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
-    if (cached && (Date.now() - cached.ts < CACHE_TTL)) {
-      gmData = cached.gm;
-      jaToDex = cached.jaToDex;
-      dexToJa = cached.dexToJa;
-    } else {
-      status.textContent = '最新種族値・日本語辞書をダウンロード中...';
-      const [gmRes, csvRes] = await Promise.all([
-        fetchWithFallback([
-          'https://cdn.jsdelivr.net/gh/pvpoke/pvpoke@master/src/data/gamemaster.json',
-          'https://raw.githubusercontent.com/pvpoke/pvpoke/master/src/data/gamemaster.json'
-        ], '種族値データ'),
-        fetchWithFallback([
-          'https://cdn.jsdelivr.net/gh/PokeAPI/pokeapi@master/data/v2/csv/pokemon_species_names.csv',
-          'https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/pokemon_species_names.csv'
-        ], '日本語名辞書')
-      ]);
-
-      const gmJson = await gmRes.json();
-      const csvText = await csvRes.text();
-
-      gmData = gmJson.pokemon.map(p => ({
-        speciesId: p.speciesId,
-        speciesName: p.speciesName,
-        dex: p.dex,
-        baseStats: p.baseStats,
-        evolutions: p.evolutions || []
-      }));
-
-      const lines = csvText.split(/\r?\n/);
-      for (let i = 1; i < lines.length; i++) {
-        const cols = lines[i].split(',');
-        if (cols.length >= 3 && cols[1] === '1') {
-          const dex = parseInt(cols[0], 10);
-          const name = cols[2].trim();
-          if (dex && name) {
-            jaToDex[name] = dex;
-            dexToJa[dex] = name;
-          }
-        }
-      }
-
-      try {
-        localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), gm: gmData, jaToDex, dexToJa }));
-      } catch (storageErr) {}
-    }
-
-    gmData.forEach(p => {
-      if (!dexToSpecies[p.dex]) dexToSpecies[p.dex] = [];
-      dexToSpecies[p.dex].push(p);
-    });
-
-    status.textContent = `準備完了（登録種数: ${Object.keys(jaToDex).length}種）：スクショを選択してください`;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`); return res; } catch (e) { lastErr = `${label}: ${e.message}`; } } throw new Error(lastErr); }  async function initData() { const status = document.getElementById('status'); try { const cached = JSON.parse(localStorage.getItem(CACHE_KEY) \vert{}\vert{} 'null'); if (cached && (Date.now() - cached.ts < CACHE_TTL)) { gmData = cached.gm; jaToDex = cached.jaToDex; dexToJa = cached.dexToJa; } else { status.textContent = '最新種族値・日本語辞書をダウンロード中...'; const [gmRes, csvRes] = await Promise.all([ fetchWithFallback([ 'https://cdn.jsdelivr.net/gh/pvpoke/pvpoke@master/src/data/gamemaster.json', 'https://raw.githubusercontent.com/pvpoke/pvpoke/master/src/data/gamemaster.json' ], '種族値データ'), fetchWithFallback([ 'https://cdn.jsdelivr.net/gh/PokeAPI/pokeapi@master/data/v2/csv/pokemon_species_names.csv', 'https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/pokemon_species_names.csv' ], '日本語名辞書') ]);  const gmJson = await gmRes.json(); const csvText = await csvRes.text();  gmData = gmJson.pokemon.map(p => ({ speciesId: p.speciesId, speciesName: p.speciesName, dex: p.dex, baseStats: p.baseStats, evolutions: p.evolutions \vert{}\vert{} [] }));  const lines = csvText.split(/\r?\n/); for (let i = 1; i < lines.length; i++) { const cols = lines[i].split(','); if (cols.length >= 3 && cols[1] === '1') { const dex = parseInt(cols[0], 10); const name = cols[2].trim(); if (dex && name) { jaToDex[name] = dex; dexToJa[dex] = name; } } }  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), gm: gmData, jaToDex, dexToJa })); } catch (storageErr) {} }  gmData.forEach(p => { if (!dexToSpecies[p.dex]) dexToSpecies[p.dex] = []; dexToSpecies[p.dex].push(p); });  status.textContent = `準備完了（登録種数: ${Object.keys(jaToDex).length}種）：スクショを選択してください`;
   } catch (e) {
     status.textContent = 'データ取得エラー: ' + e.message;
   }
+}
+
+function calcCp(species, ivA, ivD, ivH, plIdx) {
+  const c = CPM[plIdx];
+  const { atk: bA, def: bD, hp: bH } = species.baseStats;
+  const atk = (bA + ivA) * c;
+  const def = (bD + ivD) * c;
+  const hpRaw = (bH + ivH) * c;
+  return Math.max(10, Math.floor((atk * Math.sqrt(def) * Math.sqrt(hpRaw)) / 10));
+}
+
+// 現在CPから現在PLを逆算（野生・タスク産の整数PLを優先）
+function estimateCurrentPl(dex, ivA, ivD, ivH, currentCp) {
+  if (!currentCp || currentCp < 10) return null;
+  const forms = (dexToSpecies[dex] || []).filter(p => !p.speciesId.includes('_mega') && !p.speciesId.includes('_shadow'));
+  if (!forms.length) return null;
+
+  for (const sp of forms) {
+    const exactIndices = [];
+    for (let i = 0; i < CPM.length; i++) {
+      if (calcCp(sp, ivA, ivD, ivH, i) === currentCp) exactIndices.push(i);
+    }
+    if (exactIndices.length > 0) {
+      // 整数PL（偶数index）があれば優先、なければ最小候補
+      const intIdx = exactIndices.find(idx => idx % 2 === 0);
+      const chosen = intIdx !== undefined ? intIdx : exactIndices[0];
+      return { plIdx: chosen, pl: (1 + chosen * 0.5).toFixed(1), exact: true };
+    }
+  }
+  return { plIdx: null, pl: null, exact: false };
 }
 
 function getRank(species, ivA, ivD, ivH, maxCp) {
@@ -239,7 +203,7 @@ function getRank(species, ivA, ivD, ivH, maxCp) {
     for (let a = 0; a <= 15; a++) {
       for (let d = 0; d <= 15; d++) {
         for (let h = 0; h <= 15; h++) {
-          let bestScp = 0, bestCp = 0;
+          let bestScp = 0, bestCp = 0, bestIdx = 0;
           for (let i = 0; i < CPM.length; i++) {
             const c = CPM[i];
             const atk = (bA + a) * c;
@@ -249,22 +213,19 @@ function getRank(species, ivA, ivD, ivH, maxCp) {
             if (cp <= maxCp) {
               bestCp = cp;
               bestScp = atk * def * Math.floor(hpRaw);
+              bestIdx = i;
             } else {
               break;
             }
           }
-          list.push({ a, d, h, scp: bestScp, cp: bestCp });
+          list.push({ a, d, h, scp: bestScp, cp: bestCp, plIdx: bestIdx });
         }
       }
     }
     list.sort((x, y) => y.scp - x.scp);
     const map = {};
     list.forEach((item, idx) => {
-      map[`${item.a}-${item.d}-${item.h}`] = { rank: idx + 1, cp: item.cp };
-    });
-    rankCache[key] = map;
-  }
-  return rankCache[key][`${ivA}-${ivD}-${ivH}`];
+      map[`${item.a}-${item.d}-${item.h}`] = { rank: idx + 1, cp: item.cp, pl: (1 + item.plIdx * 0.5).toFixed(1) }; }); rankCache[key] = map; } return rankCache[key][`${ivA}-${ivD}-${ivH}`];
 }
 
 function getFinalEvolutions(dex) {
@@ -286,7 +247,6 @@ function getFinalEvolutions(dex) {
   return results.size ? Array.from(results.values()) : [baseList[0]];
 }
 
-// 3列に分割して2倍拡大（画面最下部100%までカバー）
 function splitColumns(img) {
   const cropY = Math.floor(img.height * 0.17);
   const cropH = img.height - cropY;
@@ -305,7 +265,6 @@ function splitColumns(img) {
   return canvases;
 }
 
-// 16進数OCR誤認補正（大文字変換前に小文字e/bを6へ補正）
 function normalizeHex(rawHex) {
   return rawHex
     .replace(/[ebG]/g, '6')
@@ -316,23 +275,33 @@ function normalizeHex(rawHex) {
     .toUpperCase();
 }
 
-function renderTable() {
-  const tbody = document.getElementById('resultBody');
-  tbody.innerHTML = '';
+function extractCpFromLine(line) {
+  const compact = line.replace(/[\s ]+/g, '');
+  // cp377, +420, CP2053 などを抽出
+  const m = compact.match(/(?:cp|CP|\+|＋)([0-9OoIlSs]{2,4})/);
+  if (!m) return null;
+  const numStr = m[1].replace(/[Oo]/g, '0').replace(/[Il]/g, '1').replace(/[Ss]/g, '5');
+  const val = parseInt(numStr, 10);
+  return (val >= 10 && val <= 6000) ? val : null;
+}
 
-  if (detectedEntries.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty">16進数付きの個体名を検出できませんでした</td></tr>';
-    return;
+function formatLeagueCell(rankObj, evo, entry, plInfo, maxCp) {
+  const evolvedCp = (plInfo && plInfo.exact) ? calcCp(evo, entry.ivA, entry.ivD, entry.ivH, plInfo.plIdx) : null;
+  const isOver = evolvedCp !== null && evolvedCp > maxCp;
+
+  if (isOver) {
+    return `<td class="over"><strong>超過→交換</strong><span class="sub">進化CP${evolvedCp}<br>(元${rankObj.rank}位)</span></td>`;
   }
+  const cls = rankObj.rank <= 100 ? 'top' : rankObj.rank <= 300 ? 'mid' : '';
+  return `<td class="${cls}">${rankObj.rank}位<span class="sub">PL${rankObj.pl}<br>CP${rankObj.cp}</span></td>`; }  function renderTable() { const tbody = document.getElementById('resultBody'); tbody.innerHTML = '';  if (detectedEntries.length === 0) { tbody.innerHTML = '<tr><td colspan="4" class="empty">16進数付きの個体名を検出できませんでした</td></tr>'; return; }  detectedEntries.forEach((entry, idx) => { const dex = jaToDex[entry.name]; const cpLabel = entry.cp ? `CP${entry.cp}` : 'CP未取得';
 
-  detectedEntries.forEach((entry, idx) => {
-    const dex = jaToDex[entry.name];
     if (!dex) {
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td>
           <strong class="editable warn" onclick="editName(${idx})">${entry.name}</strong>
           <span class="sub"><span class="editable" onclick="editHex(${idx})">${entry.hex}</span> (${entry.ivA}-${entry.ivD}-${entry.ivH})</span>
+          <span class="sub"><span class="editable" onclick="editCp(${idx})">${cpLabel}</span></span>
         </td>
         <td colspan="3" class="warn">未一致（名前タップで修正）</td>
       `;
@@ -340,138 +309,7 @@ function renderTable() {
       return;
     }
 
-    const evos = getFinalEvolutions(dex);
-    evos.forEach(evo => {
-      const sl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 1500);
-      const hl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 2500);
-      const jaEvoName = dexToJa[evo.dex] || evo.speciesName;
-      const formTag = evo.speciesId.includes('_alolan') ? '(アローラ)' :
-                      evo.speciesId.includes('_galarian') ? '(ガラル)' :
-                      evo.speciesId.includes('_hisuian') ? '(ヒスイ)' :
-                      evo.speciesId.includes('_paldean') ? '(パルデア)' : '';
-
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td>
-          <strong class="editable" onclick="editName(${idx})">${entry.name}</strong>
-          <span class="sub"><span class="editable" onclick="editHex(${idx})">${entry.hex}</span> (${entry.ivA}-${entry.ivD}-${entry.ivH})</span>
-        </td>
-        <td>${jaEvoName}<span class="sub">${formTag}</span></td>
-        <td class="${sl.rank <= 100 ? 'top' : sl.rank <= 300 ? 'mid' : ''}">${sl.rank}位<span class="sub">CP${sl.cp}</span></td>
-        <td class="${hl.rank <= 100 ? 'top' : hl.rank <= 300 ? 'mid' : ''}">${hl.rank}位<span class="sub">CP${hl.cp}</span></td>
-      `;
-      tbody.appendChild(tr);
-    });
-  });
-}
-
-function editName(idx) {
-  const entry = detectedEntries[idx];
-  const nextName = prompt('正しいポケモン名（カタカナ）を入力してください', entry.name);
-  if (!nextName) return;
-  const trimmed = nextName.trim();
-  if (!jaToDex[trimmed]) {
-    alert(`「${trimmed}」は辞書に見つかりません`);
-    return;
-  }
-  entry.name = trimmed;
-  renderTable();
-}
-
-function editHex(idx) {
-  const entry = detectedEntries[idx];
-  const nextHex = prompt('正しい16進数個体値（3桁・例: 6FD）を入力してください', entry.hex);
-  if (!nextHex) return;
-  const cleaned = nextHex.trim().toUpperCase();
-  if (!/^[0-9A-F]{3}$/.test(cleaned)) {
-    alert('0〜9、A〜Fの3桁で入力してください');
-    return;
-  }
-  entry.hex = cleaned;
-  entry.ivA = parseInt(cleaned[0], 16);
-  entry.ivD = parseInt(cleaned[1], 16);
-  entry.ivH = parseInt(cleaned[2], 16);
-  renderTable();
-}
-
-document.getElementById('imgInput').addEventListener('change', async (e) => {
-  const files = e.target.files;
-  if (!files.length) return;
-  const status = document.getElementById('status');
-  const tbody = document.getElementById('resultBody');
-  const previewContainer = document.getElementById('previewContainer');
-  const previewList = document.getElementById('previewList');
-  const rawLog = document.getElementById('rawLog');
-
-  tbody.innerHTML = '';
-  previewList.innerHTML = '';
-  previewList.classList.remove('expanded');
-  previewContainer.style.display = 'block';
-  detectedEntries = [];
-  let debugLines = [];
-
-  const loadedImages = [];
-  for (let f = 0; f < files.length; f++) {
-    const objUrl = URL.createObjectURL(files[f]);
-    const item = document.createElement('div');
-    item.className = 'preview-item';
-    item.innerHTML = `<span class="preview-badge">#${f + 1}</span><img src="${objUrl}" alt="スクショ${f + 1}">`;
-    item.querySelector('img').addEventListener('click', () => {
-      previewList.classList.toggle('expanded');
-    });
-    previewList.appendChild(item);
-
-    const img = await loadImageFromUrl(objUrl);
-    loadedImages.push(img);
-  }
-
-  status.textContent = 'OCRエンジン起動中...';
-  const worker = await Tesseract.createWorker('jpn+eng');
-
-  for (let f = 0; f < loadedImages.length; f++) {
-    const colCanvases = splitColumns(loadedImages[f]);
-    for (let c = 0; c < 3; c++) {
-      status.textContent = `解析中 (${f + 1}/${loadedImages.length}枚目・${c + 1}/3列)...`;
-      const { data: { text } } = await worker.recognize(colCanvases[c]);
-      debugLines.push(`--- 画像#${f + 1} 列${c + 1} ---\n${text.trim()}`);
-
-      const lines = text.split(/\r?\n/);
-      for (const rawLine of lines) {
-        const compact = rawLine.replace(/[\s ]+/g, '');
-        const match = compact.match(/([ァ-ヶーヴ]{2,10})([0-9A-Fa-fSsGgOoQIlZz]{3})/);
-        if (!match) continue;
-
-        const rawName = match[1];
-        const hex = normalizeHex(match[2]);
-        if (!/^[0-9A-F]{3}$/.test(hex)) continue;
-
-        const matchedName = findClosestName(rawName) || rawName;
-        detectedEntries.push({
-          name: matchedName,
-          hex,
-          ivA: parseInt(hex[0], 16),
-          ivD: parseInt(hex[1], 16),
-          ivH: parseInt(hex[2], 16)
-        });
-      }
-    }
-  }
-
-  await worker.terminate();
-  rawLog.textContent = debugLines.join('\n\n');
-  renderTable();
-  status.textContent = `解析完了（${detectedEntries.length}件検出・名前/IVタップで修正可）`;
-});
-
-function loadImageFromUrl(url) {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.src = url;
-  });
-}
-
-initData();
-</script>
-</body>
-</html>
+    const plInfo = estimateCurrentPl(dex, entry.ivA, entry.ivD, entry.ivH, entry.cp);
+    const plText = plInfo && plInfo.exact
+      ? `PL${plInfo.pl} / <span class="editable" onclick="editCp(${idx})">CP${entry.cp}</span>`
+      : `<span class="warn editable" onclick="editCp(${idx})
