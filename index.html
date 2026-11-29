@@ -29,15 +29,11 @@
   #status { font-size: 0.82rem; color: #8ab4f8; margin-top: 8px; line-height: 1.4; word-break: break-all; }
 
   #previewContainer { display: none; margin-top: 10px; border-top: 1px solid #2e2e2e; padding-top: 10px; }
-  .preview-hint { font-size: 0.72rem; color: #888; margin-bottom: 6px; }
-  .preview-list { display: flex; gap: 10px; overflow-x: auto; align-items: flex-start; padding-bottom: 4px; }
-  .preview-list.expanded { flex-direction: column; overflow-x: visible; }
-  .preview-item { flex: 0 0 auto; position: relative; text-align: center; }
-  .preview-list.expanded .preview-item { width: 100%; }
-  .preview-item img { height: 260px; width: auto; border-radius: 6px; border: 1px solid #444; display: block; cursor: pointer; margin: 0 auto; }
-  .preview-list.expanded .preview-item img { width: 100%; height: auto; }
-  .preview-badge { position: absolute; top: 4px; left: 4px; background: rgba(0,0,0,0.75); color: #fff; font-size: 0.68rem; padding: 2px 6px; border-radius: 4px; pointer-events: none; }
-  .btn-save { display: inline-block; margin-top: 6px; background: #2e3b2e; color: #81c995; border: 1px solid #486b48; border-radius: 5px; padding: 4px 10px; font-size: 0.72rem; text-decoration: none; }
+  .preview-list { display: flex; flex-direction: column; gap: 14px; }
+  .preview-item { width: 100%; position: relative; text-align: center; }
+  .preview-item img { width: 100%; height: auto; border-radius: 6px; border: 1px solid #444; display: block; margin: 0 auto; }
+  .preview-badge { position: absolute; top: 6px; left: 6px; background: rgba(0,0,0,0.75); color: #fff; font-size: 0.72rem; padding: 2px 7px; border-radius: 4px; pointer-events: none; }
+  .btn-save { display: inline-block; margin-top: 6px; background: #2e3b2e; color: #81c995; border: 1px solid #486b48; border-radius: 5px; padding: 5px 12px; font-size: 0.75rem; text-decoration: none; }
 
   table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
   th, td { border-bottom: 1px solid #2e2e2e; padding: 8px 4px; text-align: left; vertical-align: middle; }
@@ -78,7 +74,6 @@
   <div id="status">初期化中...</div>
 
   <div id="previewContainer">
-    <div class="preview-hint">※画像タップで拡大 / 縮小（基準内の順位のみ書き込み）</div>
     <div class="preview-list" id="previewList"></div>
   </div>
 </div>
@@ -322,7 +317,6 @@ function resolveBestIvAndCp(dex, firstHex, dedicatedHex, cpCandidates) {
 
   const cpMaps = ivCands.map(hex => ({ hex, map: getValidCpMap(dex, hex) }));
 
-  // 1. 整数PLで完全一致する (IV, CP) ペア
   for (const cp of validCps) {
     for (const item of cpMaps) {
       if (item.map.get(cp) === true) {
@@ -331,7 +325,6 @@ function resolveBestIvAndCp(dex, firstHex, dedicatedHex, cpCandidates) {
     }
   }
 
-  // 2. 0.5刻みPLで完全一致する (IV, CP) ペア
   for (const cp of validCps) {
     for (const item of cpMaps) {
       if (item.map.has(cp)) {
@@ -340,7 +333,6 @@ function resolveBestIvAndCp(dex, firstHex, dedicatedHex, cpCandidates) {
     }
   }
 
-  // 3. 3桁以上のCPのみ1桁誤認補正
   const firstMap = cpMaps[0];
   for (const cand of validCps) {
     const s = String(cand);
@@ -457,7 +449,6 @@ function splitColumns(img) {
   return canvases;
 }
 
-// 行の右端基準で末尾3文字（半角IV）の座標を取得（左ズレ・右欠けを防止）
 function getIvBboxFromLine(lineObj, info) {
   if (Array.isArray(lineObj.words)) {
     for (let i = lineObj.words.length - 1; i >= 0; i--) {
@@ -481,7 +472,6 @@ function getIvBboxFromLine(lineObj, info) {
   const x1Line = info.offsetX + b.x1 / info.scale;
   const y1Line = info.offsetY + b.y1 / info.scale;
   const lineH = Math.max(8, y1Line - y0Line);
-  // 半角英数3文字の幅 ≒ 文字高さ × 2.35（右端から左へ逆算）
   const estIvW = lineH * 2.35;
   return {
     x0: Math.max(x0Line, x1Line - estIvW),
@@ -491,7 +481,6 @@ function getIvBboxFromLine(lineObj, info) {
   };
 }
 
-// IV領域を右マージン多めで切り出し（右端文字の欠け防止）
 function cropIvCanvas(img, ivBbox) {
   const sh = Math.max(8, ivBbox.y1 - ivBbox.y0);
   const ml = Math.max(2, Math.round(sh * 0.15));
@@ -516,7 +505,6 @@ function cropIvCanvas(img, ivBbox) {
   return canvas;
 }
 
-// 濃い緑グレーのCP数字本体を白抜きせずに黒化＋ピンク除去＋「CP」小文字カット
 function cropCpCanvas(img, entry, grayThreshold = 158) {
   const colW = img.width / 3;
   const sx = Math.max(0, Math.floor(entry.col * colW + colW * 0.06));
@@ -547,7 +535,6 @@ function cropCpCanvas(img, entry, grayThreshold = 158) {
       const idx = (y * rawW + x) * 4;
       const r = d[idx], g = d[idx + 1], b = d[idx + 2];
       const gray = 0.299 * r + 0.587 * g + 0.114 * b;
-      // CP数字は濃い緑グレー（RがGより低い/同等）。赤みが強いピンク等は除外
       const isPinkOrWarm = (r - g) > 22;
       const isCpText = (!isPinkOrWarm && gray < grayThreshold);
       const val = isCpText ? 0 : 255;
@@ -565,7 +552,6 @@ function cropCpCanvas(img, entry, grayThreshold = 158) {
     return { canvas: tmp, blackCount };
   }
 
-  // 横方向の文字塊（セグメント）に分解
   const segments = [];
   let inSeg = false, segStart = 0, segMinY = rawH, segMaxY = -1;
   for (let x = 0; x < rawW; x++) {
@@ -588,7 +574,6 @@ function cropCpCanvas(img, entry, grayThreshold = 158) {
     segments.push({ x0: segStart, x1: rawW - 1, y0: segMinY, y1: segMaxY, h: segMaxY - segMinY + 1 });
   }
 
-  // 最大高さ（数字本体）の70%以上だけを残し、背の低い「CP」文字とゴミを除外
   const maxH = Math.max(...segments.map(s => s.h));
   const digitSegs = segments.filter(s => s.h >= maxH * 0.70);
   const useSegs = digitSegs.length > 0 ? digitSegs : segments;
@@ -957,7 +942,6 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   tbody.innerHTML = '';
   previewList.innerHTML = '';
   cropDebug.innerHTML = '';
-  previewList.classList.remove('expanded');
   previewContainer.style.display = 'block';
   detectedEntries = [];
   loadedImages = [];
@@ -972,9 +956,6 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
       <img id="preview-img-${f}" src="${objUrl}" alt="スクショ${f + 1}">
       <a id="save-link-${f}" class="btn-save" download="pogo_rank_${f + 1}.png" style="display:none;">⬇ 画像を保存</a>
     `;
-    item.querySelector('img').addEventListener('click', () => {
-      previewList.classList.toggle('expanded');
-    });
     previewList.appendChild(item);
 
     const img = await loadImageFromUrl(objUrl);
@@ -987,7 +968,6 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
     Tesseract.createWorker('eng')
   ]);
 
-  // 1段階目：名前・粗IV・座標を検出
   for (let f = 0; f < loadedImages.length; f++) {
     const colInfos = splitColumns(loadedImages[f]);
     for (let c = 0; c < 3; c++) {
@@ -1055,7 +1035,6 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
     }
   }
 
-  // 2段階目：IV3桁を専用OCRで読み取り（左端にカタカナがカスっても末尾3桁を抽出）
   await engWorker.setParameters({
     tessedit_char_whitelist: '0123456789ABCDEF',
     tessedit_pageseg_mode: '7'
@@ -1074,7 +1053,6 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
     }
   }
 
-  // 3段階目：CP専用OCR＋IV×CP理論値クロスチェック
   await engWorker.setParameters({
     tessedit_char_whitelist: '0123456789',
     tessedit_pageseg_mode: '7'
