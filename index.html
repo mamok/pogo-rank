@@ -32,9 +32,13 @@
   th { color: #999; font-weight: normal; font-size: 0.75rem; }
   .top { color: #81c995; font-weight: bold; }
   .mid { color: #fdd663; font-weight: bold; }
+  .warn { color: #f28b82; }
   .sub { color: #888; font-size: 0.72rem; display: block; }
   .editable-name { border-bottom: 1px dashed #666; cursor: pointer; }
   .empty { text-align: center; color: #666; padding: 20px 0; }
+
+  details { font-size: 0.75rem; color: #888; }
+  pre { white-space: pre-wrap; word-break: break-all; background: #141414; padding: 8px; border-radius: 6px; color: #aaa; max-height: 200px; overflow-y: auto; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -71,6 +75,13 @@
   </table>
 </div>
 
+<div class="box">
+  <details>
+    <summary>OCR生データを確認（デバッグ用）</summary>
+    <pre id="rawLog">未実行</pre>
+  </details>
+</div>
+
 <script>
 const CPM = [
   0.094, 0.135137432, 0.16639787, 0.192650919, 0.21573247, 0.236572661, 0.25572005, 0.273530381, 0.29024988, 0.306057377,
@@ -94,7 +105,6 @@ const rankCache = {};
 const CACHE_KEY = 'pogo_rank_master_v2';
 const CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
 
-// OCRで誤認しやすい文字グループ
 const SIMILAR_GROUPS = [
   'シツソン', 'ハバパ', 'ヒビピ', 'フブプ', 'ヘベペ', 'ホボポ',
   'カガ', 'キギ', 'クグケタ', 'コゴ', 'サザ', 'スズヌ', 'セゼ', 'ソゾ',
@@ -104,7 +114,7 @@ const SIMILAR_GROUPS = [
 function charSubCost(c1, c2) {
   if (c1 === c2) return 0;
   for (const g of SIMILAR_GROUPS) {
-    if (g.includes(c1) && g.includes(c2)) return 0.25;
+    if (g.includes(c1) && g.includes(c2)) return 0.3;
   }
   return 1.0;
 }
@@ -128,11 +138,13 @@ function weightedDistance(a, b) {
 function findClosestName(raw) {
   if (jaToDex[raw]) return raw;
   let best = null;
-  let minDist = 1.05; // 1文字欠落・置換、または類似文字複数誤認まで許容
+  let minDist = 1.55;
   for (const name of Object.keys(jaToDex)) {
     if (Math.abs(name.length - raw.length) > 1) continue;
     const d = weightedDistance(raw, name);
-    if (d < minDist) {
+    // 誤吸着防止：最低でも半分以上の文字が一致していること
+    const maxLen = Math.max(name.length, raw.length);
+    if (d < minDist && d <= maxLen * 0.45) {
       minDist = d;
       best = name;
     }
@@ -275,39 +287,51 @@ function getFinalEvolutions(dex) {
   return results.size ? Array.from(results.values()) : [baseList[0]];
 }
 
-function preprocessCanvas(img) {
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
+// 3列に分割して2倍拡大（強制二値化なし）
+function splitColumns(img) {
   const cropY = Math.floor(img.height * 0.17);
-  const cropH = Math.floor(img.height * 0.76);
+  const cropH = Math.floor(img.height * 0.78);
+  const colW = Math.floor(img.width / 3);
   const scale = 2.0;
-  canvas.width = Math.floor(img.width * scale);
-  canvas.height = Math.floor(cropH * scale);
-  ctx.drawImage(img, 0, cropY, img.width, cropH, 0, 0, canvas.width, canvas.height);
+  const canvases = [];
 
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const d = imgData.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    const val = gray < 185 ? 0 : 255;
-    d[i] = d[i + 1] = d[i + 2] = val;
+  for (let c = 0; c < 3; c++) {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = Math.floor(colW * scale);
+    canvas.height = Math.floor(cropH * scale);
+    ctx.drawImage(img, c * colW, cropY, colW, cropH, 0, 0, canvas.width, canvas.height);
+    canvases.push(canvas);
   }
-  ctx.putImageData(imgData, 0, 0);
-  return canvas;
+  return canvases;
 }
 
 function renderTable() {
   const tbody = document.getElementById('resultBody');
   tbody.innerHTML = '';
-  let rowCount = 0;
+
+  if (detectedEntries.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty">16進数付きの個体名を検出できませんでした</td></tr>';
+    return;
+  }
 
   detectedEntries.forEach((entry, idx) => {
     const dex = jaToDex[entry.name];
-    if (!dex) return;
-    const evos = getFinalEvolutions(dex);
+    if (!dex) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>
+          <strong class="editable-name warn" onclick="editEntry(${idx})">${entry.name}</strong>
+          <span class="sub">${entry.hex} (${entry.ivA}-${entry.ivD}-${entry.ivH})</span>
+        </td>
+        <td colspan="3" class="warn">未一致（名前タップで修正）</td>
+      `;
+      tbody.appendChild(tr);
+      return;
+    }
 
+    const evos = getFinalEvolutions(dex);
     evos.forEach(evo => {
-      rowCount++;
       const sl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 1500);
       const hl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 2500);
       const jaEvoName = dexToJa[evo.dex] || evo.speciesName;
@@ -329,10 +353,6 @@ function renderTable() {
       tbody.appendChild(tr);
     });
   });
-
-  if (rowCount === 0) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty">16進数付きの個体名を検出できませんでした</td></tr>';
-  }
 }
 
 function editEntry(idx) {
@@ -355,12 +375,14 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   const tbody = document.getElementById('resultBody');
   const previewContainer = document.getElementById('previewContainer');
   const previewList = document.getElementById('previewList');
+  const rawLog = document.getElementById('rawLog');
 
   tbody.innerHTML = '';
   previewList.innerHTML = '';
   previewList.classList.remove('expanded');
   previewContainer.style.display = 'block';
   detectedEntries = [];
+  let debugLines = [];
 
   const loadedImages = [];
   for (let f = 0; f < files.length; f++) {
@@ -379,33 +401,39 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
 
   status.textContent = 'OCRエンジン起動中...';
   const worker = await Tesseract.createWorker('jpn+eng');
-  await worker.setParameters({ tessedit_pageseg_mode: '11' });
 
   for (let f = 0; f < loadedImages.length; f++) {
-    status.textContent = `解析中 (${f + 1} / ${loadedImages.length} 枚目)...`;
-    const canvas = preprocessCanvas(loadedImages[f]);
+    const colCanvases = splitColumns(loadedImages[f]);
+    for (let c = 0; c < 3; c++) {
+      status.textContent = `解析中 (${f + 1}/${loadedImages.length}枚目・${c + 1}/3列)...`;
+      const { data: { text } } = await worker.recognize(colCanvases[c]);
+      debugLines.push(`--- 画像#${f + 1} 列${c + 1} ---\n${text.trim()}`);
 
-    const { data: { text } } = await worker.recognize(canvas);
-    const regex = /([ァ-ヶーヴ]{2,8})\s*([0-9A-Fa-f]{3})/g;
-    let match;
+      const lines = text.split(/\r?\n/);
+      for (const rawLine of lines) {
+        // 文字間のスペースをすべて除去してから判定
+        const compact = rawLine.replace(/[\s ]+/g, '');
+        const match = compact.match(/([ァ-ヶーヴ]{2,10})([0-9A-Fa-fOoIl]{3})/);
+        if (!match) continue;
 
-    while ((match = regex.exec(text)) !== null) {
-      const rawName = match[1];
-      const hex = match[2].toUpperCase();
-      const matchedName = findClosestName(rawName);
-      if (!matchedName) continue;
+        const rawName = match[1];
+        const hex = match[2].toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1');
+        if (!/^[0-9A-F]{3}$/.test(hex)) continue;
 
-      detectedEntries.push({
-        name: matchedName,
-        hex,
-        ivA: parseInt(hex[0], 16),
-        ivD: parseInt(hex[1], 16),
-        ivH: parseInt(hex[2], 16)
-      });
+        const matchedName = findClosestName(rawName) || rawName;
+        detectedEntries.push({
+          name: matchedName,
+          hex,
+          ivA: parseInt(hex[0], 16),
+          ivD: parseInt(hex[1], 16),
+          ivH: parseInt(hex[2], 16)
+        });
+      }
     }
   }
 
   await worker.terminate();
+  rawLog.textContent = debugLines.join('\n\n');
   renderTable();
   status.textContent = `解析完了（${detectedEntries.length}件検出・名前タップで修正可）`;
 });
