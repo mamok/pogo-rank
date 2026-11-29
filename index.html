@@ -275,7 +275,6 @@ async function initData() {
       dexToSpecies[p.dex].push(p);
     });
 
-    // parentフィールドからの逆引きでevolutions配列を補完
     gmData.forEach(p => {
       if (p.parent && speciesById[p.parent]) {
         const parentSp = speciesById[p.parent];
@@ -434,7 +433,6 @@ function isNormalForm(sp) {
          !sp.speciesId.includes('_xs') && !sp.speciesId.includes('_xl');
 }
 
-// 自身＋中間進化＋最終進化をすべて取得し、実戦的な候補（最終進化すべて＋CP上限に届く未進化/中間進化）を返す
 function getEvolutionTargets(dex, ivA, ivD, ivH) {
   const baseList = (dexToSpecies[dex] || []).filter(isNormalForm);
   if (!baseList.length) return [];
@@ -453,13 +451,11 @@ function getEvolutionTargets(dex, ivA, ivD, ivH) {
   allNodes.forEach(({ sp, isFinal }) => {
     const sl = getRank(sp, ivA, ivD, ivH, 1500);
     const hl = getRank(sp, ivA, ivD, ivH, 2500);
-    // 最終進化は常に採用。未進化・中間進化はSL(CP1400+)またはHL(CP2350+)に届く場合のみ採用
     if (isFinal || sl.cp >= 1400 || hl.cp >= 2350) {
       targets.push({ sp, isFinal, sl, hl });
     }
   });
 
-  // 最終進化を先に並べる
   targets.sort((a, b) => (b.isFinal ? 1 : 0) - (a.isFinal ? 1 : 0));
   return targets.length ? targets : [{ sp: baseList[0], isFinal: true, sl: getRank(baseList[0], ivA, ivD, ivH, 1500), hl: getRank(baseList[0], ivA, ivD, ivH, 2500) }];
 }
@@ -716,7 +712,7 @@ function renderAnnotatedImages() {
         const plInfo = estimateCurrentPl(dex, entry.ivA, entry.ivD, entry.ivH, entry.cp);
         const targets = getEvolutionTargets(dex, entry.ivA, entry.ivD, entry.ivH);
         let bestRank = 9999;
-        const usefulMap = new Map(); // rankStr -> [evoJaNames]
+        const usefulMap = new Map();
         const overGoodTags = [];
 
         targets.forEach(({ sp: evo, sl, hl }) => {
@@ -790,7 +786,11 @@ function renderAnnotatedImages() {
           mainColor = '#ffdedc';
           subColor = '#ffdedc';
         } else {
-          return;
+          // 進化後を含めて基準順位以内でなければ「交換」マーク
+          labelItems = [{ text: '交換', type: 'main' }];
+          bgColor = 'rgba(145, 32, 32, 0.88)';
+          borderColor = '#f28b82';
+          mainColor = '#ffdedc';
         }
       }
 
@@ -899,15 +899,15 @@ function renderTable() {
       : `<span class="warn editable" onclick="editCp(${idx})">${entry.cp ? 'CP' + entry.cp + '?' : 'CP入力'}</span>`;
 
     const targets = getEvolutionTargets(dex, entry.ivA, entry.ivD, entry.ivH);
-    targets.forEach(({ sp: evo, isFinal, sl, hl }) => {
+    // 全進化先を通して1つでも基準内・CP上限内のリーグがあるか判定
+    const hasAnyUsable = targets.some(({ sp: evo, sl, hl }) => {
       const evolvedCp = (plInfo && plInfo.exact) ? calcCp(evo, entry.ivA, entry.ivD, entry.ivH, plInfo.plIdx) : null;
       const slOver = evolvedCp !== null && evolvedCp > 1500;
       const hlOver = evolvedCp !== null && evolvedCp > 2500;
+      return (!slOver && sl.rank <= limit && sl.cp >= 1400) || (!hlOver && hl.rank <= limit && hl.cp >= 2350);
+    });
 
-      const slUsable = !slOver && sl.rank <= limit && sl.cp >= 1400;
-      const hlUsable = !hlOver && hl.rank <= limit && hl.cp >= 2350;
-      const showTradeBadge = (slOver || hlOver) && !slUsable && !hlUsable;
-
+    targets.forEach(({ sp: evo, isFinal, sl, hl }) => {
       const jaEvoName = dexToJa[evo.dex] || evo.speciesName;
       const formTag = evo.speciesId.includes('_alolan') ? '(アローラ)' :
                       evo.speciesId.includes('_galarian') ? '(ガラル)' :
@@ -918,7 +918,7 @@ function renderTable() {
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td>
-          <strong class="editable" onclick="editName(${idx})">${entry.name}</strong>${showTradeBadge ? '<span class="trade-badge">交換</span>' : ''}
+          <strong class="editable" onclick="editName(${idx})">${entry.name}</strong>${!hasAnyUsable ? '<span class="trade-badge">交換</span>' : ''}
           <span class="sub"><span class="editable" onclick="editHex(${idx})">${entry.hex}</span> (${entry.ivA}-${entry.ivD}-${entry.ivH})</span>
           <span class="sub">${plText}</span>
         </td>
@@ -1150,7 +1150,7 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   debugLines.push(`--- IV/CP 整合性解析ログ ---\n${resolveLogs.join('\n')}`);
   rawLog.textContent = debugLines.join('\n\n');
   renderAll();
-  status.textContent = `解析完了（${detectedEntries.length}件検出・進化先反映済）`;
+  status.textContent = `解析完了（${detectedEntries.length}件検出・基準外は「交換」マーク済）`;
 });
 
 function loadImageFromUrl(url) {
