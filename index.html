@@ -21,7 +21,8 @@
   * { box-sizing: border-box; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; margin: 0; padding: 14px; background: #121212; color: #eee; }
   h1 { font-size: 1.05rem; margin: 0 0 10px 0; display: flex; justify-content: space-between; align-items: center; }
-  .btn-reset { background: #2c2c2c; color: #aaa; border: 1px solid #444; border-radius: 6px; padding: 4px 8px; font-size: 0.72rem; cursor: pointer; }
+  .header-ctrl { display: flex; gap: 6px; align-items: center; }
+  .btn-reset, select { background: #2c2c2c; color: #ddd; border: 1px solid #444; border-radius: 6px; padding: 4px 8px; font-size: 0.72rem; cursor: pointer; }
   .box { background: #1e1e1e; padding: 12px; border-radius: 10px; margin-bottom: 12px; border: 1px solid #2a2a2a; }
   .file-label { display: block; background: #2b5278; color: #fff; text-align: center; padding: 12px; border-radius: 8px; font-weight: bold; font-size: 0.95rem; cursor: pointer; }
   input[type="file"] { display: none; }
@@ -58,7 +59,14 @@
 
 <h1>
   <span>PoGO ボックス SL/HL順位</span>
-  <button class="btn-reset" onclick="clearCache()">辞書更新</button>
+  <div class="header-ctrl">
+    <select id="rankLimit" onchange="renderAll()">
+      <option value="25">25位以内</option>
+      <option value="50">50位以内</option>
+      <option value="100" selected>100位以内</option>
+    </select>
+    <button class="btn-reset" onclick="clearCache()">辞書更新</button>
+  </div>
 </h1>
 
 <div class="box">
@@ -67,7 +75,7 @@
   <div id="status">初期化中...</div>
 
   <div id="previewContainer">
-    <div class="preview-hint">※画像タップで拡大 / 縮小（解析後に順位を自動書き込み）</div>
+    <div class="preview-hint">※画像タップで拡大 / 縮小（基準内の順位のみ書き込み）</div>
     <div class="preview-list" id="previewList"></div>
   </div>
 </div>
@@ -124,6 +132,10 @@ const SIMILAR_GROUPS = [
   'カガ', 'キギ', 'クグケタ', 'コゴ', 'サザ', 'スズヌ', 'セゼ', 'ソゾ',
   'タダ', 'チヂ', 'ツヅ', 'テデ', 'トド', 'ウヴワラ', 'ロコヨ', 'ニミエ', 'ー一－'
 ];
+
+function getRankLimit() {
+  return parseInt(document.getElementById('rankLimit').value, 10) || 100;
+}
 
 function charSubCost(c1, c2) {
   if (c1 === c2) return 0;
@@ -390,18 +402,17 @@ function extractCpFromLine(line) {
   return (val >= 10 && val <= 6000) ? val : null;
 }
 
-function formatLeagueCell(rankObj, evo, entry, plInfo, maxCp) {
+function formatLeagueCell(rankObj, evo, entry, plInfo, maxCp, limit) {
   const evolvedCp = (plInfo && plInfo.exact) ? calcCp(evo, entry.ivA, entry.ivD, entry.ivH, plInfo.plIdx) : null;
   const isOver = evolvedCp !== null && evolvedCp > maxCp;
 
   if (isOver) {
     return `<td class="over"><strong>超過→交換</strong><span class="sub">進化CP${evolvedCp}<br>(元${rankObj.rank}位)</span></td>`;
   }
-  const cls = rankObj.rank <= 100 ? 'top' : rankObj.rank <= 300 ? 'mid' : '';
+  const cls = rankObj.rank <= 25 ? 'top' : rankObj.rank <= limit ? 'mid' : '';
   return `<td class="${cls}">${rankObj.rank}位<span class="sub">PL${rankObj.pl}<br>CP${rankObj.cp}</span></td>`;
 }
 
-// 角丸矩形描画ヘルパー
 function drawRoundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -416,8 +427,9 @@ function drawRoundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-// 元画像に順位ラベルを書き込んでプレビューへ反映
 function renderAnnotatedImages() {
+  const limit = getRankLimit();
+
   loadedImages.forEach((img, imgIdx) => {
     const canvas = document.createElement('canvas');
     canvas.width = img.width;
@@ -432,7 +444,7 @@ function renderAnnotatedImages() {
     entries.forEach(entry => {
       const dex = jaToDex[entry.name];
       let labelLines = [];
-      let bgColor = 'rgba(20, 20, 20, 0.82)';
+      let bgColor = 'rgba(20, 20, 20, 0.85)';
       let borderColor = '#666';
       let textColor = '#ffffff';
 
@@ -444,8 +456,8 @@ function renderAnnotatedImages() {
         const plInfo = estimateCurrentPl(dex, entry.ivA, entry.ivD, entry.ivH, entry.cp);
         const evos = getFinalEvolutions(dex);
         let bestRank = 9999;
-        let allTrade = true;
-        const uniqueTexts = [];
+        const usefulTexts = [];
+        const overGoodTags = [];
 
         evos.forEach(evo => {
           const sl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 1500);
@@ -454,41 +466,50 @@ function renderAnnotatedImages() {
           const slOver = evolvedCp !== null && evolvedCp > 1500;
           const hlOver = evolvedCp !== null && evolvedCp > 2500;
 
-          const slUsable = !slOver && sl.rank <= 300;
-          const hlUsable = !hlOver && hl.rank <= 300;
-          if (!(slOver || hlOver) || slUsable || hlUsable) allTrade = false;
+          const parts = [];
+          if (!slOver && sl.rank <= limit) {
+            parts.push(`SL:${sl.rank}`);
+            if (sl.rank < bestRank) bestRank = sl.rank;
+          } else if (slOver && sl.rank <= limit) {
+            if (!overGoodTags.includes('SL超過')) overGoodTags.push('SL超過');
+          }
 
-          if (!slOver && sl.rank < bestRank) bestRank = sl.rank;
-          if (!hlOver && hl.rank < bestRank) bestRank = hl.rank;
+          if (!hlOver && hl.rank <= limit) {
+            parts.push(`HL:${hl.rank}`);
+            if (hl.rank < bestRank) bestRank = hl.rank;
+          } else if (hlOver && hl.rank <= limit) {
+            if (!overGoodTags.includes('HL超過')) overGoodTags.push('HL超過');
+          }
 
-          const slStr = slOver ? 'SL:超過' : `SL:${sl.rank}`;
-          const hlStr = hlOver ? 'HL:超過' : `HL:${hl.rank}`;
-          const combined = `${slStr} ${hlStr}`;
-          if (!uniqueTexts.includes(combined)) uniqueTexts.push(combined);
+          if (parts.length > 0) {
+            const combined = parts.join(' ');
+            if (!usefulTexts.includes(combined)) usefulTexts.push(combined);
+          }
         });
 
-        labelLines = uniqueTexts.slice(0, 2);
-        if (plInfo && plInfo.exact) {
-          labelLines.push(`PL${plInfo.pl}`);
-        }
+        if (usefulTexts.length > 0) {
+          labelLines = usefulTexts.slice(0, 2);
+          if (plInfo && plInfo.exact) labelLines.push(`PL${plInfo.pl}`);
 
-        if (allTrade) {
-          labelLines[0] = '交換 (' + labelLines[0] + ')';
-          bgColor = 'rgba(145, 32, 32, 0.90)';
+          if (bestRank <= 25) {
+            bgColor = 'rgba(16, 48, 24, 0.92)';
+            borderColor = '#81c995';
+            textColor = '#81c995';
+          } else {
+            bgColor = 'rgba(54, 44, 12, 0.92)';
+            borderColor = '#fdd663';
+            textColor = '#fdd663';
+          }
+        } else if (overGoodTags.length > 0) {
+          labelLines = ['交換', overGoodTags.join(' ')];
+          bgColor = 'rgba(145, 32, 32, 0.92)';
           borderColor = '#f28b82';
           textColor = '#ffdedc';
-        } else if (bestRank <= 100) {
-          bgColor = 'rgba(16, 48, 24, 0.90)';
-          borderColor = '#81c995';
-          textColor = '#81c995';
-        } else if (bestRank <= 300) {
-          bgColor = 'rgba(54, 44, 12, 0.90)';
-          borderColor = '#fdd663';
-          textColor = '#fdd663';
+        } else {
+          return;
         }
       }
 
-      // セル幅に収まるようにフォントサイズ調整
       let fontSize = baseFont;
       ctx.font = `bold ${fontSize}px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif`;
       const maxBoxW = colW * 0.94;
@@ -508,7 +529,6 @@ function renderAnnotatedImages() {
 
       const centerX = entry.col * colW + colW / 2;
       const boxX = Math.max(2, Math.min(img.width - boxW - 2, centerX - boxW / 2));
-      // 名前テキストのすぐ上に配置（名前とCPを隠さない）
       const boxY = Math.max(4, entry.bbox.y0 - boxH - Math.round(fontSize * 0.35));
 
       ctx.save();
@@ -546,6 +566,7 @@ function renderAll() {
 
 function renderTable() {
   const tbody = document.getElementById('resultBody');
+  const limit = getRankLimit();
   tbody.innerHTML = '';
 
   if (detectedEntries.length === 0) {
@@ -585,8 +606,8 @@ function renderTable() {
       const slOver = evolvedCp !== null && evolvedCp > 1500;
       const hlOver = evolvedCp !== null && evolvedCp > 2500;
 
-      const slUsable = !slOver && sl.rank <= 300;
-      const hlUsable = !hlOver && hl.rank <= 300;
+      const slUsable = !slOver && sl.rank <= limit;
+      const hlUsable = !hlOver && hl.rank <= limit;
       const showTradeBadge = (slOver || hlOver) && !slUsable && !hlUsable;
 
       const jaEvoName = dexToJa[evo.dex] || evo.speciesName;
@@ -603,8 +624,8 @@ function renderTable() {
           <span class="sub">${plText}</span>
         </td>
         <td>${jaEvoName}<span class="sub">${formTag}</span></td>
-        ${formatLeagueCell(sl, evo, entry, plInfo, 1500)}
-        ${formatLeagueCell(hl, evo, entry, plInfo, 2500)}
+        ${formatLeagueCell(sl, evo, entry, plInfo, 1500, limit)}
+        ${formatLeagueCell(hl, evo, entry, plInfo, 2500, limit)}
       `;
       tbody.appendChild(tr);
     });
@@ -749,7 +770,7 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   await worker.terminate();
   rawLog.textContent = debugLines.join('\n\n');
   renderAll();
-  status.textContent = `解析完了（${detectedEntries.length}件検出・画像書き込み済）`;
+  status.textContent = `解析完了（${detectedEntries.length}件検出・有用順位のみ書き込み済）`;
 });
 
 function loadImageFromUrl(url) {
