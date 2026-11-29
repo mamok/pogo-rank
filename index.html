@@ -33,8 +33,8 @@
   .top { color: #81c995; font-weight: bold; }
   .mid { color: #fdd663; font-weight: bold; }
   .warn { color: #f28b82; }
-  .sub { color: #888; font-size: 0.72rem; display: block; }
-  .editable-name { border-bottom: 1px dashed #666; cursor: pointer; }
+  .sub { color: #888; font-size: 0.72rem; display: block; margin-top: 2px; }
+  .editable { border-bottom: 1px dashed #666; cursor: pointer; display: inline-block; }
   .empty { text-align: center; color: #666; padding: 20px 0; }
 
   details { font-size: 0.75rem; color: #888; }
@@ -142,7 +142,6 @@ function findClosestName(raw) {
   for (const name of Object.keys(jaToDex)) {
     if (Math.abs(name.length - raw.length) > 1) continue;
     const d = weightedDistance(raw, name);
-    // 誤吸着防止：最低でも半分以上の文字が一致していること
     const maxLen = Math.max(name.length, raw.length);
     if (d < minDist && d <= maxLen * 0.45) {
       minDist = d;
@@ -287,10 +286,10 @@ function getFinalEvolutions(dex) {
   return results.size ? Array.from(results.values()) : [baseList[0]];
 }
 
-// 3列に分割して2倍拡大（強制二値化なし）
+// 3列に分割して2倍拡大（画面最下部100%までカバー）
 function splitColumns(img) {
   const cropY = Math.floor(img.height * 0.17);
-  const cropH = Math.floor(img.height * 0.78);
+  const cropH = img.height - cropY;
   const colW = Math.floor(img.width / 3);
   const scale = 2.0;
   const canvases = [];
@@ -304,6 +303,17 @@ function splitColumns(img) {
     canvases.push(canvas);
   }
   return canvases;
+}
+
+// 16進数OCR誤認補正（大文字変換前に小文字e/bを6へ補正）
+function normalizeHex(rawHex) {
+  return rawHex
+    .replace(/[ebG]/g, '6')
+    .replace(/[Ss]/g, '5')
+    .replace(/[OoQ]/g, '0')
+    .replace(/[Il]/g, '1')
+    .replace(/[Zz]/g, '2')
+    .toUpperCase();
 }
 
 function renderTable() {
@@ -321,8 +331,8 @@ function renderTable() {
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td>
-          <strong class="editable-name warn" onclick="editEntry(${idx})">${entry.name}</strong>
-          <span class="sub">${entry.hex} (${entry.ivA}-${entry.ivD}-${entry.ivH})</span>
+          <strong class="editable warn" onclick="editName(${idx})">${entry.name}</strong>
+          <span class="sub"><span class="editable" onclick="editHex(${idx})">${entry.hex}</span> (${entry.ivA}-${entry.ivD}-${entry.ivH})</span>
         </td>
         <td colspan="3" class="warn">未一致（名前タップで修正）</td>
       `;
@@ -343,8 +353,8 @@ function renderTable() {
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td>
-          <strong class="editable-name" onclick="editEntry(${idx})">${entry.name}</strong>
-          <span class="sub">${entry.hex} (${entry.ivA}-${entry.ivD}-${entry.ivH})</span>
+          <strong class="editable" onclick="editName(${idx})">${entry.name}</strong>
+          <span class="sub"><span class="editable" onclick="editHex(${idx})">${entry.hex}</span> (${entry.ivA}-${entry.ivD}-${entry.ivH})</span>
         </td>
         <td>${jaEvoName}<span class="sub">${formTag}</span></td>
         <td class="${sl.rank <= 100 ? 'top' : sl.rank <= 300 ? 'mid' : ''}">${sl.rank}位<span class="sub">CP${sl.cp}</span></td>
@@ -355,7 +365,7 @@ function renderTable() {
   });
 }
 
-function editEntry(idx) {
+function editName(idx) {
   const entry = detectedEntries[idx];
   const nextName = prompt('正しいポケモン名（カタカナ）を入力してください', entry.name);
   if (!nextName) return;
@@ -365,6 +375,22 @@ function editEntry(idx) {
     return;
   }
   entry.name = trimmed;
+  renderTable();
+}
+
+function editHex(idx) {
+  const entry = detectedEntries[idx];
+  const nextHex = prompt('正しい16進数個体値（3桁・例: 6FD）を入力してください', entry.hex);
+  if (!nextHex) return;
+  const cleaned = nextHex.trim().toUpperCase();
+  if (!/^[0-9A-F]{3}$/.test(cleaned)) {
+    alert('0〜9、A〜Fの3桁で入力してください');
+    return;
+  }
+  entry.hex = cleaned;
+  entry.ivA = parseInt(cleaned[0], 16);
+  entry.ivD = parseInt(cleaned[1], 16);
+  entry.ivH = parseInt(cleaned[2], 16);
   renderTable();
 }
 
@@ -411,13 +437,12 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
 
       const lines = text.split(/\r?\n/);
       for (const rawLine of lines) {
-        // 文字間のスペースをすべて除去してから判定
         const compact = rawLine.replace(/[\s ]+/g, '');
-        const match = compact.match(/([ァ-ヶーヴ]{2,10})([0-9A-Fa-fOoIl]{3})/);
+        const match = compact.match(/([ァ-ヶーヴ]{2,10})([0-9A-Fa-fSsGgOoQIlZz]{3})/);
         if (!match) continue;
 
         const rawName = match[1];
-        const hex = match[2].toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1');
+        const hex = normalizeHex(match[2]);
         if (!/^[0-9A-F]{3}$/.test(hex)) continue;
 
         const matchedName = findClosestName(rawName) || rawName;
@@ -435,7 +460,7 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   await worker.terminate();
   rawLog.textContent = debugLines.join('\n\n');
   renderTable();
-  status.textContent = `解析完了（${detectedEntries.length}件検出・名前タップで修正可）`;
+  status.textContent = `解析完了（${detectedEntries.length}件検出・名前/IVタップで修正可）`;
 });
 
 function loadImageFromUrl(url) {
