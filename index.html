@@ -11,11 +11,11 @@
   * { box-sizing: border-box; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; margin: 0; padding: 14px; background: #121212; color: #eee; }
   h1 { font-size: 1.05rem; margin: 0 0 10px 0; display: flex; justify-content: space-between; align-items: center; }
-  .btn-reset { background: #2c2c2c; color: #aaa; border: 1px solid #444; border-radius: 6px; padding: 4px 8px; font-size: 0.72rem; }
+  .btn-reset { background: #2c2c2c; color: #aaa; border: 1px solid #444; border-radius: 6px; padding: 4px 8px; font-size: 0.72rem; cursor: pointer; }
   .box { background: #1e1e1e; padding: 12px; border-radius: 10px; margin-bottom: 12px; border: 1px solid #2a2a2a; }
   .file-label { display: block; background: #2b5278; color: #fff; text-align: center; padding: 12px; border-radius: 8px; font-weight: bold; font-size: 0.95rem; cursor: pointer; }
   input[type="file"] { display: none; }
-  #status { font-size: 0.82rem; color: #8ab4f8; margin-top: 8px; line-height: 1.4; }
+  #status { font-size: 0.82rem; color: #8ab4f8; margin-top: 8px; line-height: 1.4; word-break: break-all; }
   table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
   th, td { border-bottom: 1px solid #2e2e2e; padding: 8px 4px; text-align: left; vertical-align: middle; }
   th { color: #999; font-weight: normal; font-size: 0.75rem; }
@@ -73,12 +73,27 @@ let jaToDex = {};
 let dexToJa = {};
 let dexToSpecies = {};
 const rankCache = {};
-const CACHE_KEY = 'pogo_rank_master_v1';
+const CACHE_KEY = 'pogo_rank_master_v2';
 const CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
 
 function clearCache() {
   localStorage.removeItem(CACHE_KEY);
   location.reload();
+}
+
+// 複数URLのフォールバック取得
+async function fetchWithFallback(urls, label) {
+  let lastErr = '';
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res;
+    } catch (e) {
+      lastErr = `${label}: ${e.message}`;
+    }
+  }
+  throw new Error(lastErr);
 }
 
 async function initData() {
@@ -90,19 +105,20 @@ async function initData() {
       jaToDex = cached.jaToDex;
       dexToJa = cached.dexToJa;
     } else {
-      status.textContent = '最新種族値・日本語辞書をダウンロード中（初回のみ数秒）...';
-      const [gmRes, apiRes] = await Promise.all([
-        fetch('https://raw.githubusercontent.com/pvpoke/pvpoke/master/src/data/gamemaster.json'),
-        fetch('https://beta.pokeapi.co/graphql/v1beta', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            query: `{ pokemon_v2_pokemonspeciesname(where: {language_id: {_eq: 1}}) { name pokemon_species_id } }`
-          })
-        })
+      status.textContent = '最新種族値・日本語辞書をダウンロード中...';
+      const [gmRes, csvRes] = await Promise.all([
+        fetchWithFallback([
+          'https://cdn.jsdelivr.net/gh/pvpoke/pvpoke@master/src/data/gamemaster.json',
+          'https://raw.githubusercontent.com/pvpoke/pvpoke/master/src/data/gamemaster.json'
+        ], '種族値データ'),
+        fetchWithFallback([
+          'https://cdn.jsdelivr.net/gh/PokeAPI/pokeapi@master/data/v2/csv/pokemon_species_names.csv',
+          'https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/pokemon_species_names.csv'
+        ], '日本語名辞書')
       ]);
+
       const gmJson = await gmRes.json();
-      const apiJson = await apiRes.json();
+      const csvText = await csvRes.text();
 
       gmData = gmJson.pokemon.map(p => ({
         speciesId: p.speciesId,
@@ -112,16 +128,23 @@ async function initData() {
         evolutions: p.evolutions || []
       }));
 
-      apiJson.data.pokemon_v2_pokemonspeciesname.forEach(item => {
-        jaToDex[item.name] = item.pokemon_species_id;
-        dexToJa[item.pokemon_species_id] = item.name;
-      });
+      // CSVパース (pokemon_species_id,local_language_id,name,genus)
+      const lines = csvText.split(/\r?\n/);
+      for (let i = 1; i < lines.length; i++) {
+        const cols = lines[i].split(',');
+        if (cols.length >= 3 && cols[1] === '1') {
+          const dex = parseInt(cols[0], 10);
+          const name = cols[2].trim();
+          if (dex && name) {
+            jaToDex[name] = dex;
+            dexToJa[dex] = name;
+          }
+        }
+      }
 
       try {
         localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), gm: gmData, jaToDex, dexToJa }));
-      } catch (storageErr) {
-        // 容量制限時はメモリ上のみで続行
-      }
+      } catch (storageErr) {}
     }
 
     gmData.forEach(p => {
@@ -129,7 +152,7 @@ async function initData() {
       dexToSpecies[p.dex].push(p);
     });
 
-    status.textContent = '準備完了：ボックスのスクショを選択してください';
+    status.textContent = `準備完了（登録種数: ${Object.keys(jaToDex).length}種）：スクショを選択してください`;
   } catch (e) {
     status.textContent = 'データ取得エラー: ' + e.message;
   }
@@ -212,7 +235,6 @@ function levenshtein(a, b) {
   return m[a.length][b.length];
 }
 
-// コントラスト強調前処理
 function preprocessCanvas(img) {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
@@ -226,7 +248,6 @@ function preprocessCanvas(img) {
   const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const d = imgData.data;
   for (let i = 0; i < d.length; i += 4) {
-    // グレースケール化＋文字の濃さを強調
     const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
     const val = gray < 155 ? 0 : 255;
     d[i] = d[i + 1] = d[i + 2] = val;
