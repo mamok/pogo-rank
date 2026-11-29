@@ -29,13 +29,14 @@
 
   #previewContainer { display: none; margin-top: 10px; border-top: 1px solid #2e2e2e; padding-top: 10px; }
   .preview-hint { font-size: 0.72rem; color: #888; margin-bottom: 6px; }
-  .preview-list { display: flex; gap: 8px; overflow-x: auto; align-items: flex-start; padding-bottom: 4px; }
+  .preview-list { display: flex; gap: 10px; overflow-x: auto; align-items: flex-start; padding-bottom: 4px; }
   .preview-list.expanded { flex-direction: column; overflow-x: visible; }
-  .preview-item { flex: 0 0 auto; position: relative; }
+  .preview-item { flex: 0 0 auto; position: relative; text-align: center; }
   .preview-list.expanded .preview-item { width: 100%; }
-  .preview-item img { height: 200px; width: auto; border-radius: 6px; border: 1px solid #444; display: block; cursor: pointer; }
+  .preview-item img { height: 260px; width: auto; border-radius: 6px; border: 1px solid #444; display: block; cursor: pointer; margin: 0 auto; }
   .preview-list.expanded .preview-item img { width: 100%; height: auto; }
   .preview-badge { position: absolute; top: 4px; left: 4px; background: rgba(0,0,0,0.75); color: #fff; font-size: 0.68rem; padding: 2px 6px; border-radius: 4px; pointer-events: none; }
+  .btn-save { display: inline-block; margin-top: 6px; background: #2e3b2e; color: #81c995; border: 1px solid #486b48; border-radius: 5px; padding: 4px 10px; font-size: 0.72rem; text-decoration: none; }
 
   table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
   th, td { border-bottom: 1px solid #2e2e2e; padding: 8px 4px; text-align: left; vertical-align: middle; }
@@ -66,7 +67,7 @@
   <div id="status">初期化中...</div>
 
   <div id="previewContainer">
-    <div class="preview-hint">※画像タップで拡大 / 縮小</div>
+    <div class="preview-hint">※画像タップで拡大 / 縮小（解析後に順位を自動書き込み）</div>
     <div class="preview-list" id="previewList"></div>
   </div>
 </div>
@@ -113,6 +114,7 @@ let jaToDex = {};
 let dexToJa = {};
 let dexToSpecies = {};
 let detectedEntries = [];
+let loadedImages = [];
 const rankCache = {};
 const CACHE_KEY = 'pogo_rank_master_v2';
 const CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
@@ -351,9 +353,22 @@ function splitColumns(img) {
     canvas.width = Math.floor(colW * scale);
     canvas.height = Math.floor(cropH * scale);
     ctx.drawImage(img, c * colW, cropY, colW, cropH, 0, 0, canvas.width, canvas.height);
-    canvases.push(canvas);
+    canvases.push({ canvas, offsetX: c * colW, offsetY: cropY, scale, colW });
   }
   return canvases;
+}
+
+function extractLinesFromData(data) {
+  if (Array.isArray(data.lines) && data.lines.length > 0) return data.lines;
+  const lines = [];
+  if (Array.isArray(data.blocks)) {
+    data.blocks.forEach(b => {
+      (b.paragraphs || []).forEach(p => {
+        (p.lines || []).forEach(l => lines.push(l));
+      });
+    });
+  }
+  return lines;
 }
 
 function normalizeHex(rawHex) {
@@ -384,6 +399,149 @@ function formatLeagueCell(rankObj, evo, entry, plInfo, maxCp) {
   }
   const cls = rankObj.rank <= 100 ? 'top' : rankObj.rank <= 300 ? 'mid' : '';
   return `<td class="${cls}">${rankObj.rank}位<span class="sub">PL${rankObj.pl}<br>CP${rankObj.cp}</span></td>`;
+}
+
+// 角丸矩形描画ヘルパー
+function drawRoundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// 元画像に順位ラベルを書き込んでプレビューへ反映
+function renderAnnotatedImages() {
+  loadedImages.forEach((img, imgIdx) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+
+    const colW = img.width / 3;
+    const baseFont = Math.max(14, Math.round(colW * 0.11));
+    const entries = detectedEntries.filter(e => e.imgIdx === imgIdx && e.bbox);
+
+    entries.forEach(entry => {
+      const dex = jaToDex[entry.name];
+      let labelLines = [];
+      let bgColor = 'rgba(20, 20, 20, 0.82)';
+      let borderColor = '#666';
+      let textColor = '#ffffff';
+
+      if (!dex) {
+        labelLines = ['未一致'];
+        bgColor = 'rgba(130, 35, 35, 0.88)';
+        borderColor = '#f28b82';
+      } else {
+        const plInfo = estimateCurrentPl(dex, entry.ivA, entry.ivD, entry.ivH, entry.cp);
+        const evos = getFinalEvolutions(dex);
+        let bestRank = 9999;
+        let allTrade = true;
+        const uniqueTexts = [];
+
+        evos.forEach(evo => {
+          const sl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 1500);
+          const hl = getRank(evo, entry.ivA, entry.ivD, entry.ivH, 2500);
+          const evolvedCp = (plInfo && plInfo.exact) ? calcCp(evo, entry.ivA, entry.ivD, entry.ivH, plInfo.plIdx) : null;
+          const slOver = evolvedCp !== null && evolvedCp > 1500;
+          const hlOver = evolvedCp !== null && evolvedCp > 2500;
+
+          const slUsable = !slOver && sl.rank <= 300;
+          const hlUsable = !hlOver && hl.rank <= 300;
+          if (!(slOver || hlOver) || slUsable || hlUsable) allTrade = false;
+
+          if (!slOver && sl.rank < bestRank) bestRank = sl.rank;
+          if (!hlOver && hl.rank < bestRank) bestRank = hl.rank;
+
+          const slStr = slOver ? 'SL:超過' : `SL:${sl.rank}`;
+          const hlStr = hlOver ? 'HL:超過' : `HL:${hl.rank}`;
+          const combined = `${slStr} ${hlStr}`;
+          if (!uniqueTexts.includes(combined)) uniqueTexts.push(combined);
+        });
+
+        labelLines = uniqueTexts.slice(0, 2);
+        if (plInfo && plInfo.exact) {
+          labelLines.push(`PL${plInfo.pl}`);
+        }
+
+        if (allTrade) {
+          labelLines[0] = '交換 (' + labelLines[0] + ')';
+          bgColor = 'rgba(145, 32, 32, 0.90)';
+          borderColor = '#f28b82';
+          textColor = '#ffdedc';
+        } else if (bestRank <= 100) {
+          bgColor = 'rgba(16, 48, 24, 0.90)';
+          borderColor = '#81c995';
+          textColor = '#81c995';
+        } else if (bestRank <= 300) {
+          bgColor = 'rgba(54, 44, 12, 0.90)';
+          borderColor = '#fdd663';
+          textColor = '#fdd663';
+        }
+      }
+
+      // セル幅に収まるようにフォントサイズ調整
+      let fontSize = baseFont;
+      ctx.font = `bold ${fontSize}px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif`;
+      const maxBoxW = colW * 0.94;
+      const padX = Math.round(fontSize * 0.45);
+      const padY = Math.round(fontSize * 0.3);
+
+      let maxTextW = Math.max(...labelLines.map(t => ctx.measureText(t).width));
+      while (maxTextW + padX * 2 > maxBoxW && fontSize > 10) {
+        fontSize -= 1;
+        ctx.font = `bold ${fontSize}px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif`;
+        maxTextW = Math.max(...labelLines.map(t => ctx.measureText(t).width));
+      }
+
+      const lineH = Math.round(fontSize * 1.25);
+      const boxW = maxTextW + padX * 2;
+      const boxH = lineH * labelLines.length + padY * 2;
+
+      const centerX = entry.col * colW + colW / 2;
+      const boxX = Math.max(2, Math.min(img.width - boxW - 2, centerX - boxW / 2));
+      // 名前テキストのすぐ上に配置（名前とCPを隠さない）
+      const boxY = Math.max(4, entry.bbox.y0 - boxH - Math.round(fontSize * 0.35));
+
+      ctx.save();
+      drawRoundRect(ctx, boxX, boxY, boxW, boxH, Math.round(fontSize * 0.35));
+      ctx.fillStyle = bgColor;
+      ctx.fill();
+      ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.1));
+      ctx.strokeStyle = borderColor;
+      ctx.stroke();
+
+      ctx.fillStyle = textColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      labelLines.forEach((line, i) => {
+        ctx.fillText(line, boxX + boxW / 2, boxY + padY + lineH * i + lineH / 2);
+      });
+      ctx.restore();
+    });
+
+    const dataUrl = canvas.toDataURL('image/png');
+    const previewImg = document.getElementById(`preview-img-${imgIdx}`);
+    const saveLink = document.getElementById(`save-link-${imgIdx}`);
+    if (previewImg) previewImg.src = dataUrl;
+    if (saveLink) {
+      saveLink.href = dataUrl;
+      saveLink.style.display = 'inline-block';
+    }
+  });
+}
+
+function renderAll() {
+  renderTable();
+  renderAnnotatedImages();
 }
 
 function renderTable() {
@@ -463,7 +621,7 @@ function editName(idx) {
     return;
   }
   entry.name = trimmed;
-  renderTable();
+  renderAll();
 }
 
 function editHex(idx) {
@@ -479,7 +637,7 @@ function editHex(idx) {
   entry.ivA = parseInt(cleaned[0], 16);
   entry.ivD = parseInt(cleaned[1], 16);
   entry.ivH = parseInt(cleaned[2], 16);
-  renderTable();
+  renderAll();
 }
 
 function editCp(idx) {
@@ -492,7 +650,7 @@ function editCp(idx) {
     return;
   }
   entry.cp = val;
-  renderTable();
+  renderAll();
 }
 
 document.getElementById('imgInput').addEventListener('change', async (e) => {
@@ -514,14 +672,18 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   previewList.classList.remove('expanded');
   previewContainer.style.display = 'block';
   detectedEntries = [];
+  loadedImages = [];
   let debugLines = [];
 
-  const loadedImages = [];
   for (let f = 0; f < files.length; f++) {
     const objUrl = URL.createObjectURL(files[f]);
     const item = document.createElement('div');
     item.className = 'preview-item';
-    item.innerHTML = `<span class="preview-badge">#${f + 1}</span><img src="${objUrl}" alt="スクショ${f + 1}">`;
+    item.innerHTML = `
+      <span class="preview-badge">#${f + 1}</span>
+      <img id="preview-img-${f}" src="${objUrl}" alt="スクショ${f + 1}">
+      <a id="save-link-${f}" class="btn-save" download="pogo_rank_${f + 1}.png" style="display:none;">⬇ 画像を保存</a>
+    `;
     item.querySelector('img').addEventListener('click', () => {
       previewList.classList.toggle('expanded');
     });
@@ -535,16 +697,18 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   const worker = await Tesseract.createWorker('jpn+eng');
 
   for (let f = 0; f < loadedImages.length; f++) {
-    const colCanvases = splitColumns(loadedImages[f]);
+    const colInfos = splitColumns(loadedImages[f]);
     for (let c = 0; c < 3; c++) {
       status.textContent = `解析中 (${f + 1}/${loadedImages.length}枚目・${c + 1}/3列)...`;
-      const { data: { text } } = await worker.recognize(colCanvases[c]);
-      debugLines.push(`--- 画像#${f + 1} 列${c + 1} ---\n${text.trim()}`);
+      const info = colInfos[c];
+      const { data } = await worker.recognize(info.canvas, {}, { text: true, blocks: true });
+      debugLines.push(`--- 画像#${f + 1} 列${c + 1} ---\n${(data.text || '').trim()}`);
 
-      const lines = text.split(/\r?\n/);
+      const lines = extractLinesFromData(data);
       let lastCp = null;
 
-      for (const rawLine of lines) {
+      for (const lineObj of lines) {
+        const rawLine = lineObj.text || '';
         const cpFound = extractCpFromLine(rawLine);
         if (cpFound !== null) {
           lastCp = cpFound;
@@ -560,7 +724,16 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
         if (!/^[0-9A-F]{3}$/.test(hex)) continue;
 
         const matchedName = findClosestName(rawName) || rawName;
+        const b = lineObj.bbox || { x0: 0, y0: 0, x1: 0, y1: 0 };
         detectedEntries.push({
+          imgIdx: f,
+          col: c,
+          bbox: {
+            x0: info.offsetX + b.x0 / info.scale,
+            y0: info.offsetY + b.y0 / info.scale,
+            x1: info.offsetX + b.x1 / info.scale,
+            y1: info.offsetY + b.y1 / info.scale
+          },
           name: matchedName,
           hex,
           ivA: parseInt(hex[0], 16),
@@ -575,8 +748,8 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
 
   await worker.terminate();
   rawLog.textContent = debugLines.join('\n\n');
-  renderTable();
-  status.textContent = `解析完了（${detectedEntries.length}件検出・名前/IV/CPタップで修正可）`;
+  renderAll();
+  status.textContent = `解析完了（${detectedEntries.length}件検出・画像書き込み済）`;
 });
 
 function loadImageFromUrl(url) {
