@@ -43,6 +43,7 @@
   .warn { color: #f28b82; }
   .over { color: #f28b82; }
   .trade-badge { display: inline-block; background: #5c2b29; color: #f28b82; border: 1px solid #8c3f3b; font-size: 0.66rem; padding: 1px 4px; border-radius: 4px; font-weight: bold; margin-left: 3px; }
+  .prof-badge { display: inline-block; background: #333333; color: #cccccc; border: 1px solid #666666; font-size: 0.66rem; padding: 1px 4px; border-radius: 4px; font-weight: bold; margin-left: 3px; }
   .sub { color: #888; font-size: 0.7rem; display: block; margin-top: 2px; line-height: 1.3; }
   .editable { border-bottom: 1px dashed #666; cursor: pointer; display: inline-block; }
   .empty { text-align: center; color: #666; padding: 20px 0; }
@@ -126,6 +127,7 @@ let loadedImages = [];
 const rankCache = {};
 const CACHE_KEY = 'pogo_rank_master_v3';
 const CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
+const PROF_PL_THRESHOLD = 31.0;
 
 const SIMILAR_GROUPS = [
   'シツソン', 'ハバパ', 'ヒビピ', 'フブプ', 'ヘベペ', 'ホボポ',
@@ -385,6 +387,10 @@ function estimateCurrentPl(dex, ivA, ivD, ivH, currentCp) {
     }
   }
   return { plIdx: null, pl: null, exact: false };
+}
+
+function isProfessorTarget(plInfo) {
+  return !!(plInfo && plInfo.exact && parseFloat(plInfo.pl) < PROF_PL_THRESHOLD);
 }
 
 function getRank(species, ivA, ivD, ivH, maxCp) {
@@ -661,7 +667,7 @@ function formatLeagueCell(rankObj, evo, entry, plInfo, maxCp, limit) {
   const isOver = evolvedCp !== null && evolvedCp > maxCp;
 
   if (isOver) {
-    return `<td class="over"><strong>超過→交換</strong><span class="sub">進化CP${evolvedCp}<br>(元${rankObj.rank}位)</span></td>`;
+    return `<td class="over"><strong>CP超過</strong><span class="sub">進化CP${evolvedCp}<br>(元${rankObj.rank}位)</span></td>`;
   }
   const cls = rankObj.rank <= 25 ? 'top' : rankObj.rank <= limit ? 'mid' : '';
   return `<td class="${cls}">${rankObj.rank}位<span class="sub">PL${rankObj.pl}<br>CP${rankObj.cp}</span></td>`;
@@ -776,21 +782,29 @@ function renderAnnotatedImages() {
             borderColor = '#fdd663';
             mainColor = '#fdd663';
           }
-        } else if (overGoodTags.length > 0) {
-          labelItems = [
-            { text: '交換', type: 'main' },
-            { text: overGoodTags.join(' '), type: 'sub' }
-          ];
-          bgColor = 'rgba(145, 32, 32, 0.92)';
-          borderColor = '#f28b82';
-          mainColor = '#ffdedc';
-          subColor = '#ffdedc';
         } else {
-          // 進化後を含めて基準順位以内でなければ「交換」マーク
-          labelItems = [{ text: '交換', type: 'main' }];
-          bgColor = 'rgba(145, 32, 32, 0.88)';
-          borderColor = '#f28b82';
-          mainColor = '#ffdedc';
+          // 進化後を含めて基準順位外（または超過）：PL31.0未満なら「博士」、それ以外は「交換」
+          const isProf = isProfessorTarget(plInfo);
+          const subParts = [];
+          if (overGoodTags.length > 0) subParts.push(overGoodTags.join(' '));
+          if (plInfo && plInfo.exact) subParts.push(`PL${plInfo.pl}`);
+
+          labelItems = [{ text: isProf ? '博士' : '交換', type: 'main' }];
+          if (subParts.length > 0) {
+            labelItems.push({ text: subParts.join(' '), type: 'sub' });
+          }
+
+          if (isProf) {
+            bgColor = 'rgba(55, 55, 55, 0.90)';
+            borderColor = '#999999';
+            mainColor = '#e0e0e0';
+            subColor = '#bbbbbb';
+          } else {
+            bgColor = 'rgba(145, 32, 32, 0.92)';
+            borderColor = '#f28b82';
+            mainColor = '#ffdedc';
+            subColor = '#ffdedc';
+          }
         }
       }
 
@@ -899,13 +913,17 @@ function renderTable() {
       : `<span class="warn editable" onclick="editCp(${idx})">${entry.cp ? 'CP' + entry.cp + '?' : 'CP入力'}</span>`;
 
     const targets = getEvolutionTargets(dex, entry.ivA, entry.ivD, entry.ivH);
-    // 全進化先を通して1つでも基準内・CP上限内のリーグがあるか判定
     const hasAnyUsable = targets.some(({ sp: evo, sl, hl }) => {
       const evolvedCp = (plInfo && plInfo.exact) ? calcCp(evo, entry.ivA, entry.ivD, entry.ivH, plInfo.plIdx) : null;
       const slOver = evolvedCp !== null && evolvedCp > 1500;
       const hlOver = evolvedCp !== null && evolvedCp > 2500;
       return (!slOver && sl.rank <= limit && sl.cp >= 1400) || (!hlOver && hl.rank <= limit && hl.cp >= 2350);
     });
+
+    const isProf = isProfessorTarget(plInfo);
+    const actionBadge = !hasAnyUsable
+      ? (isProf ? '<span class="prof-badge">博士</span>' : '<span class="trade-badge">交換</span>')
+      : '';
 
     targets.forEach(({ sp: evo, isFinal, sl, hl }) => {
       const jaEvoName = dexToJa[evo.dex] || evo.speciesName;
@@ -918,7 +936,7 @@ function renderTable() {
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td>
-          <strong class="editable" onclick="editName(${idx})">${entry.name}</strong>${!hasAnyUsable ? '<span class="trade-badge">交換</span>' : ''}
+          <strong class="editable" onclick="editName(${idx})">${entry.name}</strong>${actionBadge}
           <span class="sub"><span class="editable" onclick="editHex(${idx})">${entry.hex}</span> (${entry.ivA}-${entry.ivD}-${entry.ivH})</span>
           <span class="sub">${plText}</span>
         </td>
@@ -1150,7 +1168,7 @@ document.getElementById('imgInput').addEventListener('change', async (e) => {
   debugLines.push(`--- IV/CP 整合性解析ログ ---\n${resolveLogs.join('\n')}`);
   rawLog.textContent = debugLines.join('\n\n');
   renderAll();
-  status.textContent = `解析完了（${detectedEntries.length}件検出・基準外は「交換」マーク済）`;
+  status.textContent = `解析完了（${detectedEntries.length}件検出・交換/博士判定済）`;
 });
 
 function loadImageFromUrl(url) {
